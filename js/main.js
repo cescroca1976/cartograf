@@ -1,0 +1,755 @@
+import { loadGeo, geo } from './geo.js';
+import { identifyImage, sha1Of } from './identify.js';
+import { searchOptions, searchWeb, subjectOf } from './picker.js';
+import { Viewer } from './viewer.js';
+import { loadEdited, saveEdited, dropEdited, editKey, countEdit, editSummary, editTotal, readImageFile } from './edits.js';
+import { HistoryMap } from './map.js';
+import { Overlay } from './overlay.js';
+import { Narrator } from './narrator.js';
+import { Player } from './player.js';
+import { normalizeStory, formatYear, withEra, ARROW_KINDS } from './story.js';
+import { spriteFor } from './sprites.js';
+import { DocDirector, fmtClock } from './documentary.js';
+import { initCloud } from './cloudui.js';
+
+const $ = s => document.querySelector(s);
+const ui = {};
+let player, hmap, narrator, director, viewer, cloud, storySrc = null;
+// controlador actiu: el documental si la història porta document, si no el reproductor normal
+const ctl = () => (director?.active ? director : player);
+
+async function boot() {
+  await loadGeo('data/');
+  hmap = new HistoryMap('map', { theme: localStorage.getItem('theme2') || 'chrono' });
+  await hmap.ready;
+  const overlay = new Overlay(hmap.map, $('#overlay'));
+  overlay.setRivers(geo.rivers, 'ca');
+  narrator = new Narrator();
+  player = new Player({ hmap, overlay, narrator, ui });
+  director = new DocDirector({ player, narrator, ui });
+  viewer = new Viewer($('#viewer'), { story: () => player?.story, dwell: it => (director?.active ? (it.kind === 'doc' ? 6500 : 4300) : 2600) });
+  window.app = { player, hmap, overlay, narrator, director, loadStory, viewer };
+  wireControls();
+  cloud = initCloud({ toast, loadStory, getStory: () => player?.story, director });
+
+  const params = new URLSearchParams(location.search);
+  let story = null;
+  if (params.get('drive')) {
+    // història desada a Google Drive (?drive=ID)
+    storySrc = 'drive:' + params.get('drive');
+    $('#loading').classList.add('done');
+    story = await cloud.openFromDrive(params.get('drive'), await loadEdited(editKey(null, storySrc)));
+  }
+  if (!story && params.get('story')) {
+    storySrc = params.get('story');
+    // si hi ha una versió editada a mà d'aquesta història, s'obre aquesta
+    const ed = await loadEdited(editKey(null, storySrc));
+    if (ed) { story = ed; setTimeout(() => toast(`S'ha obert la versió editada (${editSummary(ed) || 'amb canvis'}). Per tornar a l'original: ⚙ → «Descarta totes les edicions».`, 9000), 1500); }
+    else story = await fetch(storySrc).then(r => r.json()).catch(() => null);
+  }
+  if (!story && params.get('saved') !== null) story = JSON.parse(localStorage.getItem('story') || 'null');
+  if (!story) story = await fetch('stories/corona-arago.json').then(r => r.json());
+  loadStory(story);
+  $('#loading').classList.add('done');
+  if (params.get('autoplay') !== null) setTimeout(() => ctl().play(), 800);
+  if (params.get('editor') !== null) openEditor();
+}
+
+export function loadStory(raw) {
+  const story = normalizeStory(raw);
+  director.stop();
+  player.load(story);
+  director.load(story);
+  document.body.classList.toggle('doc', director.active);
+  // el botó d'opcions va a la barra d'edició quan l'esquerra queda només per a la imatge
+  const sb = $('#btn-settings');
+  if (director.active) { $('#edit-tools').appendChild(sb); sb.textContent = '⚙'; }
+  else { document.querySelector('.title-pill').appendChild(sb); sb.textContent = '+'; }
+  $('#btn-record').hidden = !director.active;
+  $('#edit-tools').hidden = !director.active;
+  updateEditCount();
+  $('#doc-clock').hidden = !director.active;
+  if (!director.active) { ui.onDocImage(null); ui.onSubtitle(''); }
+  viewer.clear();
+  buildEras(story);
+  return story;
+}
+
+// ---------- callbacks del reproductor ----------
+ui.onStory = (story) => {
+  $('#story-title').textContent = story.title || 'Història sense títol';
+  $('#story-subtitle').textContent = story.subtitle || '';
+  document.title = (story.title || 'Història') + ' · Cartògraf';
+  buildTimeline(story);
+  fillVoices();
+};
+
+ui.onTime = (t) => {
+  const s = player.story;
+  $('#year').textContent = formatYear(t, s.lang);
+  if (director?.active) return;
+  setEra(t);
+  const k = (t - s.start) / (s.end - s.start);
+  $('#tl-fill').style.width = (k * 100) + '%';
+  $('#tl-handle').style.left = (k * 100) + '%';
+  document.querySelectorAll('.tl-events b').forEach(b => b.classList.toggle('past', Number(b.dataset.year) <= t + 1e-9));
+};
+
+ui.onPlayState = (p) => $('#btn-play').classList.toggle('playing', p);
+
+const KIND_LABEL = { battle: 'Batalla', siege: 'Setge', naval: 'Flota', conquest: 'Conquesta', foundation: 'Fundació', crown: 'Poder', treaty: 'Pacte', religion: 'Religió',
+  migration: 'Migració', trade: 'Comerç', death: 'Mort', marriage: 'Casament', culture: 'Cultura', embassy: 'Ambaixada', revolt: 'Revolta', monument: 'Monument' };
+
+ui.onEvent = (ev, i) => {
+  const card = $('#card');
+  document.querySelectorAll('.tl-events b').forEach(b => b.classList.toggle('cur', Number(b.dataset.i) === i));
+  clearTimeout(ui._imgT);
+  if (!ev) { card.hidden = true; viewer.drop('ev'); return; }
+  const lang = player.story.lang;
+  card.hidden = false;
+  card.style.animation = 'none'; void card.offsetWidth; card.style.animation = '';
+  $('#card-date').textContent = (ev.dateSource === 'estimated' ? 'c. ' : '') + formatYear(ev.year, lang);
+  $('#card-title').textContent = ev.title || '';
+  $('#card-text').textContent = ev.text || '';
+  const src = { wikidata: 'Wikidata', web: 'Data: web', estimated: 'Data estimada', text: '', manual: '' }[ev.dateSource] ?? '';
+  $('#card-source').textContent = src;
+  $('#card-kind').textContent = KIND_LABEL[spriteFor(ev)] || '';
+  $('#card-arrows').innerHTML = ev.arrows.map(a => `<span class="arrow-chip">➜ ${escapeHtml(a.label || ARROW_KINDS[a.kind]?.ca || a.kind)}</span>`).join('');
+  $('#card-places').textContent = ev.places.map(p => p.name).join(' · ');
+  // imatges de l'esdeveniment: totes al visor, una rere l'altra
+  viewer.drop('ev');
+  (ev.images || []).slice(0, 4).forEach((im, idx) => im?.src && viewer.show({ ...im, kind: 'ev', ref: { ei: i, idx } }));
+};
+
+ui.onEventDone = () => {};
+
+// personatge al mapa: el seu retrat al moll d'imatges
+ui.onPerson = (person, home) => {
+  const im = person.image;
+  if (!im?.src) return;
+  viewer.show({ ...im, type: 'personatge', kind: 'person', ref: { id: person.id }, title: person.name, caption: [person.role, home?.place].filter(Boolean).join(' · ') || im.caption || '' });
+};
+
+// ---------- mode documental ----------
+ui.onDocLoad = (d) => {
+  // línia de temps per temps de lectura: marques als capítols i punts als esdeveniments
+  const pos = t => (t / d.total * 100) + '%';
+  $('#tl-events').innerHTML = d.story.events.map((e, i) => { const k = d.firstKeyOf(i); return k ? `<b data-i="${i}" data-year="${e.year}" style="left:${pos(d.timeAt(k[0], k[1]))}"></b>` : ''; }).join('');
+  const chaps = d.story.doc.blocks.map((b, i) => ({ b, i })).filter(x => x.b.k === 'h' && CHAP_RE.test(x.b.text));
+  const step = Math.max(1, Math.ceil(chaps.length / 10));
+  $('#tl-ticks').innerHTML = chaps.filter((_, k) => k % step === 0).map(x => `<span class="chap" style="left:${pos(d.cum[x.i])}">${escapeHtml(chapLabel(x.b.text))}</span>`).join('');
+};
+function chapLabel(t) {
+  const m = t.match(/^(cap[íi]tol|chapter|cap[íi]tulo|part|parte)\s+([\dIVXLCDM]+)/i);
+  if (m) return (m[1].length > 4 ? m[1].slice(0, 3) + '.' : m[1]) + ' ' + m[2];
+  return t.split(/[.:]/)[0].slice(0, 12);
+}
+ui.onDocBlock = (d, b, s) => {
+  const t = d.timeAt(b, s), k = t / d.total;
+  $('#tl-fill').style.width = (k * 100) + '%';
+  $('#tl-handle').style.left = (k * 100) + '%';
+  document.querySelectorAll('.tl-events b').forEach(el => el.classList.toggle('past', parseFloat(el.style.left) <= k * 100 + 1e-6));
+  $('#doc-clock').textContent = `● ${fmtClock(t)} / ${fmtClock(d.total)}`;
+  setEra(t);
+};
+ui.onDocImage = (im) => {
+  if (!im) { if (viewer.current?.kind === 'doc') viewer.drop('doc'); return; }
+  const cap = im.caption || '';
+  const short = cap.split(/(?<=[.:])\s/)[0];
+  viewer.show({ src: im.src, full: im.src, title: short.length > 4 && short.length < 110 ? short : 'Làmina del document', caption: short.length < cap.length ? cap.slice(short.length).trim() : '',
+    kind: 'doc', ref: { k: player.story.doc.images.indexOf(im) } }, { now: true });
+};
+
+// ---------- eres del cronograma (capítols al documental) ----------
+const ERA_COLORS = ['#248a73', '#6b4c9a', '#c97a3a', '#b84545', '#3b6ea8', '#8a7a2e', '#a0524a', '#2e7d8a', '#7a4a8e', '#5b8a3a'];
+const CHAP_RE = /^(cap[íi]tol|chapter|cap[íi]tulo|part\b|parte\b|introducci|epíleg|epílogo|conclusi|pr[òo]leg)/i;
+function buildEras(story) {
+  const el = $('#tl-eras');
+  ui.eras = [];
+  if (director.active) {
+    const d = director, blocks = story.doc.blocks;
+    const heads = blocks.map((b, i) => ({ b, i })).filter(x => x.b.k === 'h' && CHAP_RE.test(x.b.text));
+    const list = heads.length ? heads : [{ b: { text: story.title || '' }, i: 0 }];
+    ui.eras = list.map((x, k) => ({ name: x.b.text, from: k === 0 ? 0 : d.cum[x.i], to: k + 1 < list.length ? d.cum[list[k + 1].i] : d.total + 1, color: ERA_COLORS[k % ERA_COLORS.length] }));
+    const T = d.total || 1;
+    el.innerHTML = ui.eras.map(e => `<div style="flex:${Math.max(0.5, (e.to - e.from) / T * 100)} 1 0%;background:${e.color}" title="${escapeHtml(e.name)}"></div>`).join('');
+  } else if (story.eras?.length) {
+    const span = story.end - story.start || 1;
+    ui.eras = story.eras.map((e, k) => ({ name: e.name, from: e.startYear ?? e.start, to: e.endYear ?? e.end, color: e.color || ERA_COLORS[k % ERA_COLORS.length] }));
+    el.innerHTML = ui.eras.map(e => `<div style="flex:${Math.max(1, (e.to - e.from) / span * 100)} 1 0%;background:${e.color}" title="${escapeHtml(e.name)}"></div>`).join('');
+  } else el.innerHTML = '';
+  setEra(director.active ? 0 : story.start);
+}
+function setEra(x) {
+  const eras = ui.eras || [];
+  let k = eras.findIndex(e => x >= e.from && x < e.to);
+  if (k < 0) k = eras.length && x >= eras.at(-1).to ? eras.length - 1 : 0;
+  const e = eras[k];
+  const name = e ? e.name.replace(/^(cap[íi]tol\s+[\dIVXLCDM]+)\.?\s*[:.–-]?\s*/i, '$1 · ') : (player.story?.subtitle || player.story?.title || '');
+  if ($('#era-name').textContent !== name) $('#era-name').textContent = name;
+  document.querySelectorAll('#tl-eras div').forEach((dv, j) => dv.classList.toggle('cur', j === k));
+}
+
+ui.onSubtitle = (text) => {
+  const el = $('#subtitle');
+  el.textContent = text || '';
+  el.hidden = !text || el.dataset.off !== '0'; // els subtítols estan desactivats per defecte (tecla «s»)
+};
+ui.onChapter = (text) => {
+  const el = $('#chapter');
+  el.textContent = text; el.hidden = false;
+  el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
+  clearTimeout(el._t); el._t = setTimeout(() => { el.hidden = true; }, 4600);
+};
+ui.onDocEnd = () => {};
+
+ui.onRealms = (realms) => {
+  const box = $('#legend');
+  const vis = realms.filter(r => !r.hidden);
+  const key = vis.map(r => r.id + r.color).join();
+  if (box.dataset.k === key) return;
+  box.dataset.k = key;
+  box.innerHTML = vis.map(r => `<div><i style="background:${r.color}"></i>${escapeHtml(r.name)}</div>`).join('');
+};
+
+ui.onContext = (y) => {
+  $('#ctx-note').textContent = y == null ? '' : `Regnes de l'època: mapa de ${formatYear(y, player.story.lang)}`;
+};
+
+// zona lliure del mapa: tot el que no tapen el visor, la targeta, els botons i la línia de temps
+ui.cameraPadding = () => {
+  const W = innerWidth, H = innerHeight;
+  if (W < 860) return { top: 90, bottom: 300, left: 30, right: 30 };
+  const m = 36;   // marge perquè hi càpiguen etiquetes, figuretes i fletxes
+  const ed = $('#editor').hidden ? 0 : Math.min(480, W * 0.92);
+  const card = $('#card'), tl = document.querySelector('.tlbar');
+  // el visor (esquerra) surt sovint en el documental: se li reserva l'espai encara que ara no hi sigui
+  const doc = director?.active, imagesOn = !document.body.classList.contains('no-images');
+  // sempre l'amplada màxima del visor: l'enquadrament no depèn de la imatge que hi hagi en aquell moment
+  const vw = doc && imagesOn ? Viewer.maxBox().w + 16 : 0;
+  const cardW = card.hidden || doc ? 0 : card.offsetWidth;
+  const left = Math.max(ed, vw, !doc && cardW ? card.getBoundingClientRect().right : 0) + m;
+  const ctrls = document.querySelector('.map-controls-right');
+  const right = Math.max(doc ? cardW + 16 : 0, ctrls ? ctrls.offsetWidth + 16 : 60) + m;
+  const bottom = (tl ? H - tl.getBoundingClientRect().top : 150) + m;
+  const top = Math.max(document.querySelector('.top-right')?.getBoundingClientRect().bottom || 60, $('#edit-tools').hidden ? 0 : $('#edit-tools').getBoundingClientRect().bottom) + m;
+  return { top, bottom, left, right };
+};
+
+// ---------- línia de temps ----------
+function buildTimeline(story) {
+  const span = story.end - story.start;
+  const pos = y => ((y - story.start) / span * 100) + '%';
+  $('#tl-events').innerHTML = story.events.map((e, i) => `<b data-i="${i}" data-year="${e.year}" style="left:${pos(e.year)}"></b>`).join('');
+  const step = niceStep(span / 8);
+  let ticks = '';
+  for (let y = Math.ceil(story.start / step) * step; y <= story.end; y += step) ticks += `<span style="left:${pos(y)}">${formatYear(y, story.lang)}</span>`;
+  $('#tl-ticks').innerHTML = ticks;
+}
+function niceStep(x) {
+  const p = Math.pow(10, Math.floor(Math.log10(Math.max(1, x))));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= x) return m * p;
+  return 10 * p;
+}
+
+function wireControls() {
+  $('#btn-play').onclick = () => ctl().toggle();
+  $('#btn-next').onclick = () => ctl().next();
+  $('#btn-prev').onclick = () => ctl().prev();
+  $('#btn-record').onclick = () => recordVideo();
+  $('#sel-speed').onchange = e => { player.speed = Number(e.target.value); };
+  $('#btn-voice').onclick = e => {
+    narrator.enabled = !narrator.enabled;
+    e.currentTarget.classList.toggle('on', narrator.enabled);
+    if (!narrator.enabled) narrator.cancel();
+  };
+  $('#btn-settings').onclick = () => { $('#settings').hidden = !$('#settings').hidden; };
+  $('#btn-editor').onclick = () => openEditor();
+  $('#sel-theme').value = hmap.theme;
+  $('#sel-theme').onchange = e => { hmap.setTheme(e.target.value); localStorage.setItem('theme2', e.target.value); };
+  $('#chk-sprites').onchange = e => document.body.classList.toggle('no-sprites', !e.target.checked);
+  $('#chk-images').onchange = e => document.body.classList.toggle('no-images', !e.target.checked);
+  $('#chk-stop2').onchange = e => { player.stopAtEvents = e.target.checked; $('#chk-stop').checked = e.target.checked; };
+  $('#btn-zoom-in').onclick = () => hmap.map.zoomIn();
+  $('#btn-zoom-out').onclick = () => hmap.map.zoomOut();
+  $('#btn-north').onclick = () => hmap.map.easeTo({ bearing: 0, pitch: 0, duration: 700 });
+  $('#btn-3d').onclick = e => {
+    const on = !(hmap.terrainExag > 0);
+    hmap.setTerrain(on ? 1.3 : 0);
+    $('#rng-relief').value = on ? 1.25 : 0; $('#relief-val').textContent = '×' + (on ? 1.25 : 0);
+    e.currentTarget.classList.toggle('on', on);
+    hmap.map.easeTo({ pitch: on ? 50 : 0, duration: 800 });
+  };
+  wireEdits();
+  $('#chk-globe').onchange = e => hmap.setGlobe(e.target.checked);
+  $('#chk-context').onchange = e => player.setContextVisible(e.target.checked);
+  $('#chk-stop').onchange = e => { player.stopAtEvents = e.target.checked; $('#chk-stop2').checked = e.target.checked; };
+  $('#rng-relief').oninput = e => { const v = Number(e.target.value); $('#relief-val').textContent = '×' + v; hmap.setTerrain(v); };
+  $('#rng-rate').oninput = e => { narrator.rate = Number(e.target.value); $('#rate-val').textContent = narrator.rate.toFixed(2); };
+  $('#sel-voice').onchange = e => narrator.setVoice(e.target.value);
+  narrator.onvoices = fillVoices;
+  narrator.onstatus = msg => toast(msg);
+
+  // línia de temps: clic, arrossegar i informació en passar per sobre
+  const tl = $('#timeline');
+  const yearAt = ev => {
+    const r = tl.getBoundingClientRect();
+    const k = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+    return player.story.start + k * (player.story.end - player.story.start);
+  };
+  let dragging = false;
+  tl.addEventListener('pointerdown', ev => {
+    const b = ev.target.closest('.tl-events b');
+    if (director.active) {
+      const r = tl.getBoundingClientRect();
+      if (b) { const k = director.firstKeyOf(Number(b.dataset.i)); if (k) director.seekBlock(k[0], k[1]); }
+      else director.seekFraction(Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)));
+      return;
+    }
+    if (b) { player.goToEvent(Number(b.dataset.i)); return; }
+    dragging = true; tl.setPointerCapture(ev.pointerId);
+    player.seek(yearAt(ev));
+  });
+  tl.addEventListener('pointermove', ev => {
+    if (dragging) { player.seek(yearAt(ev)); return; }
+    const tip = $('#tl-tip');
+    const b = ev.target.closest('.tl-events b');
+    const r = tl.getBoundingClientRect();
+    tip.style.left = (ev.clientX - r.left) + 'px';
+    if (director.active && !b) {
+      const k = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+      const bi = director.blockAtTime(k * director.total);
+      let h = bi; while (h > 0 && player.story.doc.blocks[h].k !== 'h') h--;
+      tip.innerHTML = `<em>${fmtClock(k * director.total)}</em>${escapeHtml(player.story.doc.blocks[h].text.slice(0, 60))}`;
+    } else if (b) {
+      const e = player.story.events[Number(b.dataset.i)];
+      tip.innerHTML = `<em>${escapeHtml(withEra(e.date, e.year, player.story.lang))}</em>${escapeHtml(e.title)}`;
+    } else tip.innerHTML = `<em>${formatYear(yearAt(ev), player.story.lang)}</em>`;
+    tip.hidden = false;
+  });
+  tl.addEventListener('pointerleave', () => { $('#tl-tip').hidden = true; });
+  tl.addEventListener('pointerup', () => { dragging = false; });
+
+  addEventListener('keydown', e => {
+    if (e.target.closest('input, textarea, select')) return;
+    if (e.code === 'Space') { e.preventDefault(); ctl().toggle(); }
+    else if (e.key === ']') ctl().next();
+    else if (e.key === '[') ctl().prev();
+    else if (e.key === 's' && director.active) { const el = $('#subtitle'); el.dataset.off = el.dataset.off === '0' ? '1' : '0'; el.hidden = el.dataset.off !== '0' || !el.textContent; }
+    else if (e.key === '.' || e.key === '>') player.seek(player.t + (e.shiftKey ? 10 : 1));
+    else if (e.key === ',' || e.key === '<') player.seek(player.t - (e.shiftKey ? 10 : 1));
+    else if (e.key === 'Escape') { $('#settings').hidden = true; $('#lightbox').hidden = true; }
+  });
+}
+
+function fillVoices() {
+  if (!player?.story || !narrator) return;
+  const sel = $('#sel-voice');
+  const vs = narrator.voicesFor(player.story.lang);
+  const best = narrator.bestVoice(player.story.lang);
+  sel.innerHTML = vs.length
+    ? vs.map(v => `<option value="${escapeHtml(v.voiceURI)}" ${best && v.voiceURI === best.voiceURI ? 'selected' : ''}>${escapeHtml(v.name)} (${v.lang})</option>`).join('')
+    : '<option value="">Cap veu per a aquest idioma en aquest navegador</option>';
+}
+
+async function openEditor() {
+  const { Editor } = await import('./editor.js');
+  window.app.editor ||= new Editor({ root: $('#editor'), player, hmap, loadStory });
+  window.app.editor.open();
+}
+
+let toastT;
+export function toast(msg, ms = 7000) {
+  const el = $('#toast');
+  if (!msg) { el.hidden = true; return; }
+  if (el.textContent === msg && !el.hidden) return;
+  el.textContent = msg; el.hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+export function escapeHtml(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+boot().catch(err => {
+  console.error(err);
+  $('#loading').innerHTML = `<span>No s'ha pogut iniciar: ${escapeHtml(err.message)}</span>`;
+});
+
+
+// ---------- gravació ----------
+async function recordVideo() {
+  const btn = $('#btn-record');
+  if (director.recording) { director.pause(); return; }
+  toast('Tria «Aquesta pestanya» (o la pantalla sencera) i activa «Comparteix també l\'àudio» perquè la veu quedi gravada. En acabar, el vídeo es desarà a Google Drive (si hi has iniciat sessió) o es descarregarà.', 12000);
+  btn.classList.add('on');
+  try {
+    const r = await director.record();
+    toast(`✓ Vídeo desat (${(r.bytes / 1048576).toFixed(0)} MB).` + (r.hasAudio ? '' : ' No s\'ha gravat l\'àudio: torna-ho a provar marcant «Comparteix l\'àudio».'), 12000);
+  } catch (err) { toast('No s\'ha pogut gravar: ' + err.message); }
+  btn.classList.remove('on');
+}
+
+// ---------- edició manual del documental ----------
+function persistEdits(kind) {
+  const story = player.story;
+  if (kind) countEdit(story, kind);
+  saveEdited(editKey(story, storySrc), story);
+  updateEditCount();
+}
+function updateEditCount() {
+  const n = player?.story ? editTotal(player.story) : 0;
+  const b = $('#edit-count');
+  if (!b) return;
+  b.hidden = !n; b.textContent = n;
+}
+function downloadJSON(story) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(story)], { type: 'application/json' }));
+  a.download = (story.title || 'historia').replace(/[\\/:*?"<>|]+/g, '') + ' (editada).json';
+  a.click();
+}
+
+function wireEdits() {
+  // 1) TEXT: s'atura el vídeo i s'obre tot el text, a l'última paraula llegida
+  $('#btn-edit-text').onclick = () => {
+    if (!director.active) return;
+    const [b0, s0, c0] = director.spokenPosition();
+    director.pause();
+    const blocks = player.story.doc.blocks;
+    const body = document.querySelector('#text-ed .te-body');
+    body.innerHTML = '';
+    const fit = ta => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
+    blocks.forEach((bl, b) => {
+      const ta = document.createElement('textarea');
+      ta.value = bl.text; ta.dataset.b = b; ta.spellcheck = true;
+      if (bl.k === 'h') ta.classList.add('h');
+      ta.oninput = () => { fit(ta); ta.classList.toggle('changed', ta.value !== bl.text); };
+      body.appendChild(ta);
+    });
+    $('#text-ed').hidden = false;
+    body.querySelectorAll('textarea').forEach(fit);
+    // situa el cursor a la paraula on s'ha aturat la veu
+    const ta = body.querySelector(`textarea[data-b="${b0}"]`);
+    if (ta) {
+      ta.classList.add('cur');
+      const sent = director.sent[b0]?.[s0] || '';
+      const start = Math.max(0, ta.value.indexOf(sent.slice(0, 40)));
+      let pos = Math.min(ta.value.length, start + c0);
+      const ws = ta.value.lastIndexOf(' ', Math.max(0, pos - 1)) + 1;
+      let we = ta.value.indexOf(' ', pos); if (we < 0) we = ta.value.length;
+      ta.focus({ preventScroll: true });
+      ta.setSelectionRange(ws, Math.max(ws, we));
+      const frac = ta.value.length ? ws / ta.value.length : 0;
+      body.scrollTop = ta.offsetTop + frac * ta.offsetHeight - body.clientHeight * 0.35;
+    }
+  };
+  $('#te-close').onclick = () => { $('#text-ed').hidden = true; };
+  $('#te-save').onclick = () => {
+    const story = player.story, blocks = story.doc.blocks;
+    let changed = 0;
+    document.querySelectorAll('#text-ed textarea').forEach(ta => {
+      const b = +ta.dataset.b, v = ta.value.trim();
+      if (v && v !== blocks[b].text) { blocks[b].text = v; changed++; }
+    });
+    $('#text-ed').hidden = true;
+    if (!changed) return toast('No hi ha cap canvi.');
+    const [b, s] = [director.bi, director.si];
+    director.load(story);
+    buildEras(story);
+    director.seekBlock(Math.min(b, blocks.length - 1), Math.min(s, (director.sent[b]?.length || 1) - 1));
+    for (let k = 0; k < changed; k++) countEdit(story, 'text');
+    persistEdits();
+    toast(`✓ Text desat (${changed} ${changed === 1 ? 'paràgraf' : 'paràgrafs'}). Prem ▶ per continuar.`);
+  };
+
+  // 2) IMATGE: la que hi ha ara al visor es canvia per una d'internet (10 opcions) o de l'ordinador
+  let wasPlaying = false, target = null, opts = [], sel = 0, searchId = 0;
+  const pick = $('#img-pick'), list = pick.querySelector('.ip-list');
+  const isFs = () => pick.classList.contains('fs');
+  // pantalla completa: la imatge ocupa tota la pantalla i s'hi pot editar a sobre
+  const enterFs = () => {
+    if (!opts[sel]) return;
+    pick.classList.add('fs');
+    pick.requestFullscreen?.().catch(() => {});
+    setTimeout(() => { zoomFit(); zoomOn(); fsInfo(); }, 150);
+  };
+  const exitFs = () => {
+    pick.classList.remove('fs');
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    setTimeout(() => { zoomFit(); zoomOff(); }, 150);
+  };
+  const fsInfo = () => { const o = opts[sel]; $('#ip-fsinfo').textContent = o ? `${o.isCurrent ? 'Actual' : sel} / ${opts.length - 1}  ·  ${o.title || ''}` : ''; };
+  document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && isFs()) { pick.classList.remove('fs'); setTimeout(() => { zoomFit(); zoomOff(); }, 150); } else setTimeout(zoomFit, 150); });
+  const closePick = (resume = true) => { if (isFs()) exitFs(); pick.hidden = true; searchId++; if (resume && wasPlaying) director.play(); };
+
+  // desa la imatge nova a la història (i al visor), sigui d'internet o de l'ordinador
+  const applyImage = data => {
+    const story = player.story, r = target.ref || {};
+    const mine = { file: null, meta: null, caption: '', title: '', ...data };
+    let slot = null;
+    if (target.kind === 'doc' && story.doc.images[r.k]) slot = Object.assign(story.doc.images[r.k], { caption: '', ...mine });
+    else if (target.kind === 'ev' && story.events[r.ei]?.images?.[r.idx]) slot = Object.assign(story.events[r.ei].images[r.idx], mine);
+    else if (target.kind === 'person') { const p = story.people?.find(x => x.id === r.id); if (p) slot = p.image = { ...(p.image || {}), ...mine, type: 'personatge' }; }
+    if (viewer.current?.src === target.src) viewer.replaceCurrent(data.src, { credit: data.credit, file: data.file || null, title: data.title || '' });
+    target = viewer.current || target;
+    persistEdits('image');
+    return slot;
+  };
+
+  const showSel = () => {
+    list.querySelectorAll('.ip-item').forEach((el, i) => el.classList.toggle('sel', i === sel));
+    const o = opts[sel];
+    const cap = pick.querySelector('.ip-cap');
+    zoomOff();
+    if (!o) { stageImg.removeAttribute('src'); cap.innerHTML = ''; return; }
+    stageImg.onload = () => { zoomFit(); if (isFs()) { zoomOn(); fsInfo(); } };
+    stageImg.src = o.src;
+    cap.innerHTML = `<b>${escapeHtml(o.title)}</b>${escapeHtml(o.credit || '')}`;
+    list.children[sel]?.scrollIntoView({ block: 'nearest' });
+  };
+  const render = () => {
+    list.innerHTML = opts.map((o, i) => `<div class="ip-item${o.isCurrent ? ' cur' : ''}" data-i="${i}"><img src="${escapeHtml(o.src)}" alt="" loading="lazy"><span>${o.isCurrent ? 'Actual' : i}</span></div>`).join('') || '<div class="ip-msg">Buscant imatges…</div>';
+    list.querySelectorAll('.ip-item').forEach(el => {
+      el.onclick = () => { sel = +el.dataset.i; showSel(); enterFs(); };
+      el.ondblclick = () => { sel = +el.dataset.i; useSel(); };
+      el.querySelector('img').onerror = () => el.remove();
+    });
+    showSel();
+  };
+  // mode 'wiki': 50 propostes de Wikimedia amb la paraula clau; 'web': cerca general (per veu o «Tot internet»)
+  const runSearch = async (mode = 'wiki', { fs = false } = {}) => {
+    const id = ++searchId, q = $('#ip-q').value.trim();
+    const cur = { ...target, isCurrent: true, title: target.capText?.title || target.title || 'Imatge actual', credit: target.credit || '' };
+    opts = [cur]; sel = 0; render();
+    if (!q) return;
+    let jumped = false;
+    const onPart = part => {
+      if (id !== searchId) return;
+      const s0 = sel; opts = [cur, ...part]; render(); sel = Math.min(s0, opts.length - 1); showSel();
+      if (fs && !jumped && part.length) { jumped = true; sel = 1; showSel(); if (!isFs()) enterFs(); }
+      list.insertAdjacentHTML('beforeend', '<div class="ip-msg">Buscant…</div>');
+    };
+    list.insertAdjacentHTML('beforeend', `<div class="ip-msg">${mode === 'web' ? 'Buscant a internet (Openverse, museus i Wikimedia)…' : 'Buscant a Wikimedia…'}</div>`);
+    const found = mode === 'web' ? await searchWeb(q, 50, onPart) : await searchOptions(target, player.story, q, 50, onPart);
+    if (id !== searchId) return;
+    const s0 = sel;
+    opts = [cur, ...found];
+    render();
+    sel = Math.min(Math.max(s0, found.length ? 1 : 0), opts.length - 1); showSel();
+    if (fs && found.length && !isFs()) enterFs();
+    if (!found.length) list.insertAdjacentHTML('beforeend', `<div class="ip-msg">No he trobat imatges${mode === 'web' ? '' : ' antigues'} d'això. Prova-ho amb altres paraules, amb 🎤, o tria'n una del teu ordinador.</div>`);
+    else list.insertAdjacentHTML('beforeend', `<div class="ip-msg">${found.length} imatges.</div>`);
+  };
+  const useSel = () => {
+    const o = opts[sel];
+    if (!o || o.isCurrent) { closePick(); return; }
+    applyImage({ src: o.full && !/^ov:/.test(o.file) ? o.src : o.src, full: o.full, file: /^(ov|aic):/.test(o.file) ? null : o.file, meta: o.meta || null, title: o.title, credit: o.credit });
+    closePick();
+    toast('✓ Imatge canviada i desada. Es farà servir quan premis «Genera vídeo».');
+  };
+
+
+  // ---- zoom i retall de la imatge triada ----
+  const stage = pick.querySelector('.ip-stage'), stageImg = stage.querySelector('img');
+  let Z = { on: false, s: 1, tx: 0, ty: 0, base: 1 };
+  const applyZ = () => { stageImg.style.width = stageImg.naturalWidth * Z.s + 'px'; stageImg.style.height = stageImg.naturalHeight * Z.s + 'px'; stageImg.style.transform = `translate(${Z.tx}px, ${Z.ty}px)`; drawInk(); };
+
+  // ---- traços per dirigir la mirada: subratllat, cercle, fletxa (en coordenades de la imatge) ----
+  const ink = [], svgInk = stage.querySelector('.ip-ink');
+  let tool = 'pan', drawing = null;
+  const INK = '#ff3b30';
+  const setTool = t => { tool = t; pick.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t)); stage.classList.remove('tool-line', 'tool-circle', 'tool-arrow'); if (t !== 'pan') stage.classList.add('tool-' + t); };
+  const shapeSVG = (sh, f, lw) => {
+    const [x1, y1] = f(sh.x1, sh.y1), [x2, y2] = f(sh.x2, sh.y2);
+    const st = `fill="none" stroke-linecap="round" stroke-linejoin="round"`;
+    const both = d => `<path d="${d}" stroke="#fff" stroke-opacity=".85" stroke-width="${lw + 3}" ${st}/><path d="${d}" stroke="${INK}" stroke-width="${lw}" ${st}/>`;
+    if (sh.type === 'line') return both(`M${x1},${y1}L${x2},${y2}`);
+    if (sh.type === 'circle') { const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2, rx = Math.abs(x2 - x1) / 2, ry = Math.abs(y2 - y1) / 2; return both(`M${cx - rx},${cy}a${rx},${ry} 0 1,0 ${2 * rx},0a${rx},${ry} 0 1,0 ${-2 * rx},0`); }
+    const a = Math.atan2(y2 - y1, x2 - x1), h = lw * 4.2;
+    return both(`M${x1},${y1}L${x2},${y2}M${x2 - h * Math.cos(a - 0.5)},${y2 - h * Math.sin(a - 0.5)}L${x2},${y2}L${x2 - h * Math.cos(a + 0.5)},${y2 - h * Math.sin(a + 0.5)}`);
+  };
+  const drawInk = () => { const f = (x, y) => [Z.tx + x * Z.s, Z.ty + y * Z.s]; svgInk.innerHTML = [...ink, drawing].filter(Boolean).map(sh => shapeSVG(sh, f, 5)).join(''); };
+  pick.querySelectorAll('[data-tool]').forEach(b => { b.onclick = () => setTool(b.dataset.tool); });
+  $('#ip-undo').onclick = () => { ink.pop(); drawInk(); };
+  const zoomFit = () => {
+    const W = stage.clientWidth, H = stage.clientHeight, w = stageImg.naturalWidth, h = stageImg.naturalHeight;
+    if (!w || !h) return;
+    Z.base = Z.s = Math.min(W / w, H / h); Z.tx = (W - w * Z.s) / 2; Z.ty = (H - h * Z.s) / 2; applyZ();
+  };
+  const zoomOff = () => { Z.on = false; stage.classList.remove('zoom'); pick.querySelector('.ip-zoombar').hidden = true; ink.length = 0; setTool('pan'); drawInk(); };
+  const zoomOn = () => { if (!stageImg.naturalWidth) return; Z.on = true; stage.classList.add('zoom'); pick.querySelector('.ip-zoombar').hidden = false; };
+  const zoomBy = (k, mx = stage.clientWidth / 2, my = stage.clientHeight / 2) => {
+    const s2 = Math.max(Z.base, Math.min(Z.base * 12, Z.s * k));
+    Z.tx = mx - (mx - Z.tx) * (s2 / Z.s); Z.ty = my - (my - Z.ty) * (s2 / Z.s); Z.s = s2; clampZ(); applyZ();
+  };
+  const clampZ = () => {   // la imatge sempre cobreix la finestra quan és més gran que ella
+    const W = stage.clientWidth, H = stage.clientHeight, iw = stageImg.naturalWidth * Z.s, ih = stageImg.naturalHeight * Z.s;
+    Z.tx = iw > W ? Math.min(0, Math.max(W - iw, Z.tx)) : (W - iw) / 2;
+    Z.ty = ih > H ? Math.min(0, Math.max(H - ih, Z.ty)) : (H - ih) / 2;
+  };
+  stage.onclick = () => { if (!isFs()) enterFs(); };
+  stage.onwheel = e => { if (!Z.on) zoomOn(); e.preventDefault(); const r = stage.getBoundingClientRect(); zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left, e.clientY - r.top); };
+  stage.onpointerdown = e => {
+    if (!Z.on) return;
+    if (tool !== 'pan') {
+      const r = stage.getBoundingClientRect(), nat = m => [(m.clientX - r.left - Z.tx) / Z.s, (m.clientY - r.top - Z.ty) / Z.s];
+      const [x, y] = nat(e);
+      drawing = { type: tool, x1: x, y1: y, x2: x, y2: y };
+      stage.setPointerCapture(e.pointerId);
+      stage.onpointermove = m => { [drawing.x2, drawing.y2] = nat(m); drawInk(); };
+      stage.onpointerup = () => { if (Math.hypot(drawing.x2 - drawing.x1, drawing.y2 - drawing.y1) * Z.s > 6) ink.push(drawing); drawing = null; stage.onpointermove = null; drawInk(); };
+      return;
+    }
+    const x0 = e.clientX, y0 = e.clientY, t0 = [Z.tx, Z.ty];
+    stage.classList.add('drag'); stage.setPointerCapture(e.pointerId);
+    stage.onpointermove = m => { Z.tx = t0[0] + m.clientX - x0; Z.ty = t0[1] + m.clientY - y0; clampZ(); applyZ(); };
+    stage.onpointerup = () => { stage.classList.remove('drag'); stage.onpointermove = null; };
+  };
+  $('#ip-zin').onclick = () => zoomBy(1.4);
+  $('#ip-zout').onclick = () => zoomBy(1 / 1.4);
+  $('#ip-zreset').onclick = () => { ink.length = 0; zoomFit(); if (!isFs()) zoomOff(); };
+  $('#ip-fsexit').onclick = () => exitFs();
+  $('#ip-fsvoice').onclick = () => $('#ip-voice').click();
+  $('#ip-fsuse').onclick = () => useSel();
+  // retalla exactament el que es veu a la finestra, a partir de la imatge en alta resolució
+  $('#ip-crop').onclick = async () => {
+    const o = opts[sel];
+    if (!o) return;
+    const W = stage.clientWidth, H = stage.clientHeight, w = stageImg.naturalWidth, h = stageImg.naturalHeight;
+    const r = { x: Math.max(0, -Z.tx / Z.s), y: Math.max(0, -Z.ty / Z.s) };
+    r.w = Math.min(w, (W - Z.tx) / Z.s) - r.x; r.h = Math.min(h, (H - Z.ty) / Z.s) - r.y;
+    try {
+      const load = u => new Promise((ok, ko) => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => ok(im); im.onerror = () => ko(new Error('no s\'ha pogut baixar la imatge')); im.src = u; });
+      let big = null;
+      for (const u of [...(o.crop || []), o.full, o.src].filter(Boolean)) { try { big = await load(u); break; } catch { /* la següent */ } }
+      if (!big) throw new Error('el servidor d\'aquesta imatge no deixa retallar-la');
+      const k = big.naturalWidth / w;   // de la vista prèvia a l'original
+      const out = Math.min(2000 / (r.w * k), 1);
+      const c = document.createElement('canvas');
+      c.width = Math.round(r.w * k * out); c.height = Math.round(r.h * k * out);
+      const g = c.getContext('2d');
+      g.drawImage(big, r.x * k, r.y * k, r.w * k, r.h * k, 0, 0, c.width, c.height);
+      if (ink.length) {   // els traços, al mateix lloc i amb el mateix gruix relatiu que a la pantalla
+        const f = c.width / (r.w * Z.s), to = (x, y) => [(x - r.x) * k * out, (y - r.y) * k * out];
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${c.width}" height="${c.height}">${ink.map(sh => shapeSVG(sh, to, 5 * f)).join('')}</svg>`;
+        const ov = await new Promise((ok, ko) => { const im = new Image(); im.onload = () => ok(im); im.onerror = ko; im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); });
+        g.drawImage(ov, 0, 0);
+      }
+      const url = c.toDataURL('image/jpeg', 0.9);
+      applyImage({ src: url, full: url, meta: o.isCurrent ? (target.meta || null) : (o.meta || null), file: o.isCurrent ? (target.file || null) : (/^(ov|aic):/.test(o.file || '') ? null : o.file), title: o.isCurrent ? (target.title || '') : o.title, credit: (o.credit ? o.credit + ' · ' : '') + (ink.length ? 'detall anotat' : 'detall') });
+      closePick();
+      toast('✓ Imatge editada i desada. Es farà servir quan premis «Genera vídeo».');
+    } catch (err) { toast('No he pogut retallar aquesta imatge (' + err.message + '). Prova amb una altra opció.'); }
+  };
+
+  $('#btn-edit-img').onclick = () => {
+    target = viewer.current;
+    if (!target) return toast('Ara mateix no hi ha cap imatge al visor. Espera que n\'aparegui una i torna-ho a provar.');
+    wasPlaying = director.playing;
+    director.pause();
+    $('#ip-q').value = subjectOf(target, player.story);
+    pick.hidden = false;
+    list.focus();
+    runSearch('wiki');
+  };
+  $('#ip-close').onclick = () => closePick();
+  $('#ip-use').onclick = useSel;
+  $('#ip-search').onclick = () => runSearch('wiki');
+  $('#ip-web').onclick = () => runSearch('web');
+  $('#ip-google').onclick = () => open('https://www.google.com/search?tbm=isch&q=' + encodeURIComponent($('#ip-q').value.trim()), '_blank');
+  $('#ip-q').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); runSearch('web'); list.focus(); } };
+  // 🎤 cerca per veu: el reconeixement de veu del navegador (gratuït) i després cerca general a internet
+  $('#ip-voice').onclick = () => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) return toast('Aquest navegador no té reconeixement de veu. Fes servir Chrome o Edge.');
+    const rec = new SR();
+    rec.lang = player.story.lang === 'es' ? 'es-ES' : 'ca-ES'; rec.interimResults = true; rec.maxAlternatives = 1;
+    const btn = $('#ip-voice'), fb = $('#ip-fsvoice'); btn.classList.add('on'); btn.textContent = '🎤 Parla ara…'; fb.textContent = '🎤 Parla ara…'; fb.classList.add('on');
+    let said = '';
+    rec.onresult = ev => { said = [...ev.results].map(r => r[0].transcript).join(' ').trim(); $('#ip-q').value = said; };
+    rec.onerror = ev => toast(ev.error === 'not-allowed' ? 'Cal donar permís al micròfon per fer la cerca per veu.' : 'No t\'he entès (' + ev.error + '). Torna-ho a provar.');
+    rec.onend = () => { btn.classList.remove('on'); btn.textContent = '🎤 Per veu'; fb.classList.remove('on'); fb.textContent = '🎤 Busca una altra cosa'; if (said) runSearch('web', { fs: true }); };
+    rec.start();
+  };
+  $('#ip-local').onclick = () => { $('#img-file').value = ''; $('#img-file').click(); };
+  addEventListener('keydown', e => {
+    if (pick.hidden || e.target.closest('input')) return;
+    const zoomed = Z.on && Z.s > Z.base * 1.01;
+    const stop = () => { e.preventDefault(); e.stopImmediatePropagation(); };
+    if (zoomed && /^Arrow/.test(e.key)) { stop(); const d = 40; if (e.key === 'ArrowLeft') Z.tx += d; if (e.key === 'ArrowRight') Z.tx -= d; if (e.key === 'ArrowUp') Z.ty += d; if (e.key === 'ArrowDown') Z.ty -= d; clampZ(); applyZ(); return; }
+    // → / ↓ (teclat o comandament): imatge següent; ← / ↑: anterior (a pantalla completa es queda a pantalla completa)
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { stop(); if (sel < opts.length - 1) { sel++; showSel(); } }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { stop(); if (sel > 0) { sel--; showSel(); } }
+    else if (e.key === 'Enter') { stop(); (zoomed || ink.length) ? $('#ip-crop').click() : useSel(); }
+    else if (e.key === 'Escape') { e.preventDefault(); if (isFs()) exitFs(); else closePick(); }
+    else if (Z.on && (e.key === '+' || e.key === '=')) { e.preventDefault(); e.stopImmediatePropagation(); zoomBy(1.3); }
+    else if (Z.on && e.key === '-') { e.preventDefault(); e.stopImmediatePropagation(); zoomBy(1 / 1.3); }
+    else if (e.code === 'Space') { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+
+  $('#img-file').onchange = async e => {
+    const f = e.target.files?.[0];
+    if (!f || !target) return;
+    try {
+      const url = await readImageFile(f);
+      const slot = applyImage({ src: url, full: url, credit: 'Imatge pròpia · ' + f.name });
+      // el peu es busca a internet quan es premi «Genera vídeo»: ara només es guarda el que caldrà
+      if (slot) slot.pendingId = { sha1: await sha1Of(f).catch(() => ''), name: f.name, dataUrl: await readImageFile(f, 900).catch(() => ''), context: director.sent[director.bi]?.[director.si] || '', kind: target.kind };
+      persistEdits();
+      closePick();
+      toast('✓ Imatge canviada i desada. El peu s\'escriurà sol quan premis «Genera vídeo».', 7000);
+    } catch (err) { toast('No s\'ha pogut fer servir aquesta imatge: ' + err.message); }
+  };
+
+  // 3) ESCENES: avançar (−) o retardar (+) l'entrada de l'escena actual, una frase cada cop
+  const shift = dir => {
+    const ei = director.lastEvent;
+    if (ei == null || ei < 0) return toast('Encara no ha sortit cap escena.');
+    const pos = director.shiftEvent(ei, dir);
+    if (!pos) return toast('No es pot moure més.');
+    persistEdits('scene');
+    const ev = player.story.events[ei], sent = director.sent[pos[0]][pos[1]];
+    toast(`«${ev.title}» ara entra ${dir > 0 ? 'una frase més tard' : 'una frase abans'}: «${sent.slice(0, 70)}${sent.length > 70 ? '…' : ''}»`, 6000);
+  };
+  $('#btn-scene-minus').onclick = () => shift(-1);
+  $('#btn-scene-plus').onclick = () => shift(+1);
+
+  // 4) GENERA: aplica tots els canvis (ja hi són) i grava el vídeo nou des del principi
+  $('#btn-generate').onclick = async () => {
+    const story = player.story;
+    const sum = editSummary(story);
+    if (!confirm(`Es generarà el vídeo nou des del principi${sum ? ' amb: ' + sum : ''}.\n\nAbans, buscaré a internet el peu de les imatges que has pujat tu.\nTambé es desarà la història editada com a còpia (a Google Drive si hi has iniciat sessió; si no, es descarrega el .json).\n\nVols continuar?`)) return;
+    await captionUploads(story);
+    if (!(await cloud.autoSave(story))) downloadJSON(story);
+    recordVideo();
+  };
+  $('#btn-edits-json').onclick = () => downloadJSON(player.story);
+  $('#btn-edits-drop').onclick = async () => {
+    if (!confirm('Es perdran tots els canvis de text, imatges i escenes. Vols tornar a la versió original?')) return;
+    await dropEdited(editKey(player.story, storySrc));
+    location.reload();
+  };
+}
+
+/** Busca a internet el peu de totes les imatges pujades a mà que encara no en tenen (Commons / Gemini). */
+async function captionUploads(story) {
+  const slots = [
+    ...(story.doc?.images || []),
+    ...story.events.flatMap(e => e.images || []),
+    ...(story.people || []).map(p => p.image).filter(Boolean),
+  ].filter(im => im?.pendingId);
+  if (!slots.length) return;
+  let ok = 0;
+  for (let i = 0; i < slots.length; i++) {
+    toast(`Buscant a internet què mostren les teves imatges (${i + 1} de ${slots.length})…`, 60000);
+    const im = slots[i];
+    const found = await identifyImage(im.pendingId);
+    if (found) { Object.assign(im, found.file ? { file: found.file } : { meta: found.meta }); ok++; }
+    delete im.pendingId;
+  }
+  persistEdits();
+  viewer.queue.forEach(q => { const im = slots.find(x => x.src === q.src); if (im) Object.assign(q, { file: im.file, meta: im.meta }); });
+  const cur = slots.find(x => x.src === viewer.current?.src);
+  if (cur) viewer.refreshCaption({ file: cur.file, meta: cur.meta });
+  toast(ok === slots.length ? `✓ Peu escrit per a ${ok === 1 ? 'la imatge' : 'les ' + ok + ' imatges'} que has pujat.` :
+    `Peu trobat per a ${ok} de ${slots.length} imatges. Per a la resta no he trobat informació${localStorage.getItem('gemini-key') ? '' : ' (amb la teva clau de Gemini en trobaria més)'}.`, 9000);
+}

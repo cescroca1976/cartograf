@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ca" data-theme="chrono">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cartògraf · Mapes històrics en moviment</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2214%22 fill=%22%2316283f%22/%3E%3Cpath d=%22M6 18c4-6 8-8 12-4s6 2 8-2%22 stroke=%22%23e9dfc6%22 stroke-width=%223%22 fill=%22none%22/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="css/app.css">
+  <script src="vendor/d3.min.js"></script>
+  <script src="vendor/topojson-client.min.js"></script>
+</head>
+<body>
+  <div id="map"></div>
+  <svg id="overlay" aria-hidden="true"></svg>
+  <div id="sprites" aria-hidden="true"></div>
+  <div class="vignette"></div>
+
+  <!-- dalt a l'esquerra: títol + targeta de l'esdeveniment (estil ChronoMap) -->
+  <div class="top-left">
+    <div class="title-pill glass">
+      <div class="title-text">
+        <h1 id="story-title">Carregant…</h1>
+        <div id="story-subtitle" class="subtitle"></div>
+      </div>
+      <button id="btn-settings" class="icon-btn" title="Capes i opcions del mapa">+</button>
+    </div>
+    <aside id="card" class="callout glass" hidden>
+      <div id="card-imgwrap" class="callout-img-wrap" hidden><img id="card-img" alt=""><div class="callout-img-fade"></div><span id="card-imgcap" class="callout-img-cap"></span></div>
+      <div class="callout-body">
+        <div class="callout-header"><span id="card-date" class="callout-year"></span><span id="card-source" class="source-badge"></span><span id="card-kind" class="kind-badge"></span></div>
+        <h2 id="card-title" class="callout-title"></h2>
+        <p id="card-text" class="callout-summary"></p>
+        <div id="card-arrows" class="callout-arrows-info"></div>
+        <div class="callout-footer"><span id="card-places" class="callout-loc"></span></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- dalt a la dreta: accions -->
+  <div class="top-right">
+    <button id="btn-record" class="pill-btn glass record-btn" title="Grava el documental en vídeo" hidden><span class="rec-dot">●</span> Gravar vídeo</button>
+    <button id="btn-editor" class="cta-btn glass-gold" title="Crea una història a partir d'un text o d'un Word">✦ Pujar Word / Text</button>
+  </div>
+
+  <!-- imatges (làmines del document + Wikimedia) a mesura que avança la narració -->
+  <div id="viewer" class="viewer" hidden></div>
+
+  <!-- edició manual del documental -->
+  <div id="edit-tools" class="edit-tools glass" hidden>
+    <button id="btn-edit-text" title="Atura el vídeo i obre tot el text, a l'última paraula llegida, per editar-lo">✎ Text</button>
+    <button id="btn-edit-img" title="Canvia la imatge que hi ha ara al visor per una del teu ordinador">🖼 Imatge</button>
+    <span class="et-sep"></span>
+    <span class="et-lbl" title="Moment d'entrada de l'escena actual">Escena</span>
+    <button id="btn-scene-minus" class="et-sq" title="Avança l'escena actual: entra una frase abans">−</button>
+    <button id="btn-scene-plus" class="et-sq" title="Retarda l'escena actual: entra una frase després">+</button>
+    <span class="et-sep"></span>
+    <button id="btn-generate" class="et-gen" title="Aplica tots els canvis i grava el vídeo nou">⟳ Genera vídeo <b id="edit-count" hidden></b></button>
+  </div>
+  <input type="file" id="img-file" accept="image/*" hidden>
+  <!-- canvi d'imatge: 10 opcions d'internet (Wikimedia) o una del teu ordinador -->
+  <div id="img-pick" class="img-pick glass" hidden>
+    <div class="ip-head">
+      <b>Canvia la imatge</b>
+      <input id="ip-q" type="search" placeholder="Què vols buscar…" title="Escriu i prem Enter per buscar a tot internet">
+      <button id="ip-search" title="50 propostes de Wikimedia amb aquestes paraules (obres antigues)">🔎 Wikimedia</button>
+      <button id="ip-web" title="Cerca general a internet: Openverse (Flickr, museus…), Art Institute of Chicago i Wikimedia (Enter)">🌐 Tot internet</button>
+      <button id="ip-voice" title="Digues què vols buscar i ho busco a tot internet">🎤 Per veu</button>
+      <button id="ip-google" title="Obre Google Imatges en una pestanya nova amb aquesta cerca">Google ↗</button>
+      <button id="ip-local" title="Tria una imatge del teu ordinador">📁 Del meu ordinador</button>
+      <button id="ip-close" title="Tanca sense canviar res (Esc)">Tanca</button>
+    </div>
+    <div class="ip-main">
+      <div class="ip-list" tabindex="0"></div>
+      <div class="ip-preview">
+        <div class="ip-stage" title="Clica per editar-la: zoom, retall, subratllat, cercle o fletxa"><img alt="" draggable="false"><svg class="ip-ink"></svg></div>
+        <div class="ip-zoombar" hidden>
+          <button data-tool="pan" class="on" title="Roda del ratolí per ampliar; arrossega per moure">✋ Zoom / moure</button>
+          <button id="ip-zin" title="Amplia (+)">＋</button><button id="ip-zout" title="Redueix (−)">－</button>
+          <span class="ip-sep"></span>
+          <button data-tool="line" title="Arrossega sota el text que vols subratllar">━ Subratlla</button>
+          <button data-tool="circle" title="Arrossega per encerclar una zona">◯ Cercle</button>
+          <button data-tool="arrow" title="Arrossega des d'on surt la fletxa fins al punt que vols assenyalar">➜ Fletxa</button>
+          <button id="ip-undo" title="Desfés l'últim traç">↶ Desfés</button>
+          <span class="ip-sep"></span>
+          <button id="ip-zreset" title="Torna a la imatge sencera i esborra els traços">Imatge sencera</button>
+          <button id="ip-crop" class="ip-use" title="Desa el que es veu, amb el zoom i els traços (Enter)">✓ Desa aquesta imatge</button>
+          <button id="ip-fsuse" class="ip-fsonly" title="Fes servir la imatge sencera, sense canvis">Fes-la servir sencera</button>
+          <button id="ip-fsvoice" class="ip-fsonly" title="Nova cerca per veu">🎤 Busca una altra cosa</button>
+          <button id="ip-fsexit" class="ip-fsonly" title="Surt de la pantalla completa (Esc)">⤡ Surt</button>
+          <span id="ip-fsinfo" class="ip-fsonly"></span>
+        </div>
+        <div class="ip-cap"></div>
+      </div>
+    </div>
+    <div class="ip-foot"><span class="ip-hint">↓ ↑ per passar d'una imatge a l'altra · Enter per triar-la · Esc per sortir</span><button id="ip-use" class="ip-use">✓ Fes servir aquesta</button></div>
+  </div>
+  <div id="text-ed" class="text-ed glass" hidden>
+    <div class="te-head"><b>Text del documental</b><span class="te-hint">Edita el que calgui i prem «Desa». La veu llegirà el text nou.</span>
+      <button id="te-save" class="cta-btn glass-gold">Desa</button><button id="te-close" class="pill-btn glass">Tanca</button></div>
+    <div class="te-body"></div>
+  </div>
+  <div id="chapter" class="chapter" hidden></div>
+  <div id="subtitle" class="subtitles" hidden></div>
+  <div id="legend" class="legend"></div>
+
+  <!-- baix a la dreta: any gran i controls del mapa -->
+  <div class="map-controls-right">
+    <div id="year" class="year-display">—</div>
+    <div class="map-btn-stack glass">
+      <button id="btn-3d" title="Relleu 3D">3D</button>
+      <button id="btn-zoom-in" title="Apropa">+</button>
+      <button id="btn-zoom-out" title="Allunya">−</button>
+      <button id="btn-north" title="Restableix el nord">🧭</button>
+    </div>
+  </div>
+
+  <!-- cronograma inferior -->
+  <footer class="tlbar glass">
+    <div class="tl-top">
+      <div class="tl-era-wrap">
+        <span id="era-name" class="era-link"></span>
+        <span id="doc-clock" class="audio-pill clock-pill" hidden></span>
+        <span id="ctx-note" class="ctx-note"></span>
+      </div>
+      <div class="tl-controls">
+        <label class="stop-check" id="stop-wrap"><input type="checkbox" id="chk-stop2" checked> <span>Pausar a cada fita</span></label>
+        <button id="btn-voice" class="ctrl-btn on" title="Narració">🔊</button>
+        <select id="sel-speed" class="ctrl-select" title="Velocitat">
+          <option value="0.5">Lenta</option><option value="1" selected>Normal</option><option value="2">Ràpida</option>
+        </select>
+        <button id="btn-prev" class="ctrl-btn" title="Anterior ( [ )">⏮</button>
+        <button id="btn-play" class="play-btn" title="Reprodueix / pausa (espai)"><span class="i-play">▶ Reproduir</span><span class="i-pause">❚❚ Pausa</span></button>
+        <button id="btn-next" class="ctrl-btn" title="Següent ( ] )">⏭</button>
+      </div>
+    </div>
+    <div id="timeline" class="tl-track-wrap">
+      <div id="tl-eras" class="era-segments"></div>
+      <div class="tl-track"><div id="tl-fill" class="tl-fill"></div></div>
+      <div id="tl-events" class="tl-events"></div>
+      <div id="tl-handle" class="tl-handle"></div>
+      <div id="tl-ticks" class="tl-ticks"></div>
+      <div id="tl-tip" class="tl-tip" hidden></div>
+    </div>
+  </footer>
+
+  <div id="settings" class="popover glass" hidden>
+    <div class="panel-section-title">Mapa base</div>
+    <label>Estil del mapa
+      <select id="sel-theme"><option value="chrono">Satèl·lit (ChronoMap)</option><option value="relleu">Relleu</option><option value="satellit">Satèl·lit Sentinel-2</option><option value="nit">Fosc</option><option value="atles">Atles (paper)</option></select>
+    </label>
+    <label class="row"><input type="checkbox" id="chk-globe" checked> Globus terraqüi</label>
+    <label class="row"><input type="checkbox" id="chk-context" checked> Regnes de l'època (mapes històrics mundials)</label>
+    <label class="row"><input type="checkbox" id="chk-sprites" checked> Figuretes animades</label>
+    <label class="row"><input type="checkbox" id="chk-images" checked> Imatges (làmines i Wikimedia)</label>
+    <label class="row"><input type="checkbox" id="chk-stop" checked> Atura't a cada esdeveniment</label>
+    <label>Relleu 3D <span id="relief-val">×0</span>
+      <input type="range" id="rng-relief" min="0" max="3" step="0.25" value="0">
+    </label>
+    <div class="panel-section-title">Narració</div>
+    <label>Veu
+      <select id="sel-voice"></select>
+    </label>
+    <label>Velocitat de la veu <span id="rate-val">1.0</span>
+      <input type="range" id="rng-rate" min="0.7" max="1.4" step="0.05" value="1">
+    </label>
+    <div class="panel-section-title">Edicions</div>
+    <button id="btn-edits-json" class="pill-btn glass" style="width:100%">Descarrega la història editada (.json)</button>
+    <button id="btn-edits-drop" class="pill-btn glass" style="width:100%;margin-top:6px">Descarta totes les edicions</button>
+    <p class="hint">Amb Microsoft Edge tens veus neuronals gratuïtes en català (Joana i Enric). Tecla «s»: subtítols.</p>
+  </div>
+
+  <div id="lightbox" class="lightbox" hidden><div class="lightbox-inner glass"><img alt=""><div class="lightbox-title"></div><div class="lightbox-caption"></div></div></div>
+
+  <aside id="editor" class="drawer" hidden></aside>
+  <div id="toast" class="toast" hidden></div>
+
+  <div id="loading" class="loading"><div class="spinner"></div><span>Preparant el mapa…</span></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

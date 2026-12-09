@@ -1,0 +1,7 @@
+# fitxers de prova i diagnòstic de l'ordinador
+_*.ps1
+_*.png
+_state.json
+# històries privades (textos i làmines amb drets d'autor): van al Google Drive, no al repositori públic
+stories/poder-catala.json
+stories/poder-catala/

@@ -1,0 +1,138 @@
+// Busca opcions d'imatge a internet (Wikimedia Commons i Wikipedia, gratuïtes) per al que hi ha al visor:
+// el personatge, l'objecte o el paratge. Mai fotos modernes: obres d'art, gravats, manuscrits, monedes,
+// escultures, ruïnes i monuments antics (mateix filtre que la resta de l'app).
+import { fileInfo } from './analyzer/images.js';
+
+const THUMB = 1200;
+const BAD = /(logo|flag|bandera|bandiera|coat[_ ]of[_ ]arms|escut|escudo|wappen|icon\b|symbol|signature|firma|locator|location[_ ]map|blank|\.svg|\.pdf|\.tif)/i;
+const ARTSY = '(painting OR engraving OR manuscript OR mosaic OR fresco OR sculpture OR coin OR miniature OR relief OR ruins OR illustration)';
+const strip = h => String(h ?? '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+const get = async u => { try { const r = await fetch(u); return r.ok ? await r.json() : null; } catch { return null; } };
+
+async function qidOf(p) {
+  if (!p?.wiki && !p?.name) return null;
+  const base = 'https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&origin=*&props=info&';
+  for (const u of [p.wiki && base + 'sites=enwiki&titles=' + encodeURIComponent(p.wiki), base + 'sites=cawiki&titles=' + encodeURIComponent(p.name)].filter(Boolean)) {
+    const j = await get(u);
+    const id = Object.keys(j?.entities || {}).find(k => /^Q\d+$/.test(k));
+    if (id) return id;
+  }
+  return null;
+}
+
+async function commons(search, limit = 30) {
+  const u = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrlimit=${limit}` +
+    `&gsrsearch=${encodeURIComponent(search + ' filetype:bitmap')}&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiextmetadatafilter=ObjectName|Artist|LicenseShortName|ImageDescription|Categories&iiurlwidth=${THUMB}`;
+  const j = await get(u);
+  return Object.values(j?.query?.pages || {}).sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map(p => {
+    const ii = p.imageinfo?.[0];
+    if (!ii || !/jpeg|png|webp/.test(ii.mime || '') || BAD.test(p.title) || (ii.width || 0) < 400) return null;
+    const md = ii.extmetadata || {};
+    const file = p.title.replace(/^File:/, '');
+    return {
+      file, src: ii.thumburl || ii.url, full: ii.url,
+      title: (strip(md.ObjectName?.value) || file.replace(/\.[a-z]+$/i, '').replace(/_/g, ' ')).slice(0, 100),
+      credit: [strip(md.Artist?.value).slice(0, 60), strip(md.LicenseShortName?.value)].filter(Boolean).join(' · ') || 'Wikimedia Commons',
+      desc: strip(md.ImageDescription?.value).slice(0, 300) + ' ' + strip(md.Categories?.value),
+    };
+  }).filter(Boolean);
+}
+
+/** Text de cerca per a l'element del visor. */
+export function subjectOf(it, story) {
+  if (!it) return '';
+  if (it.kind === 'person') { const p = story?.people?.find(x => x.id === it.ref?.id); return p?.wiki || p?.name || it.title || ''; }
+  if (it.kind === 'ev') {
+    const ev = story?.events?.[it.ref?.ei];
+    const t = it.capText?.title || it.title || '';
+    return (t && !/^[A-Z]?\d{4,}|\.(jpe?g|png)$/i.test(t) ? t : ev?.title || '').replace(/\s*\(.*?\)\s*/g, ' ').trim();
+  }
+  // làmina del document: el títol curt del peu o l'escena del moment
+  const c = (it.caption || it.title || '').replace(/^L[àa]mina\s+[IVXLC\d]+\.?\s*/i, '');
+  return c.split(/[.:;]/)[0].slice(0, 80);
+}
+
+// paraules clau: les que han d'aparèixer al títol o a la descripció de cada proposta
+const STOP = new Set('the of and with from les els del dels de la el i a en per amb que un una uns unes al als lo los las y con por para sobre entre origen història història'.split(' '));
+const fold = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+export const keyTokens = q => [...new Set(fold(q).split(/[^a-z0-9]+/).filter(w => w.length > 2 && !STOP.has(w)))];
+const stem = w => w.slice(0, Math.max(4, Math.ceil(w.length * 0.7)));
+function hasKey(keys, text) {
+  if (!keys.length) return true;
+  const t = fold(text);
+  const hit = keys.filter(k => t.includes(stem(k))).length;
+  return keys.length <= 2 ? hit >= 1 : hit / keys.length >= 0.5;
+}
+
+/** Fins a n opcions [{file, src, full, title, credit}] de Wikimedia, sense repetir, sense imatges modernes
+ *  i totes amb la paraula clau de la imatge actual. */
+export async function searchOptions(it, story, q, n = 50, onPartial) {
+  const keys = keyTokens(q);
+  const seen = new Set([it?.file, decodeURIComponent(String(it?.full || '').split('/').pop() || '')].filter(Boolean).map(s => s.replace(/_/g, ' ')));
+  const out = [];
+  const add = async (list, filter = true) => {
+    const fresh = list.filter(c => !seen.has(c.file.replace(/_/g, ' ')) && (!filter || hasKey(keys, c.file + ' ' + c.title + ' ' + (c.desc || ''))));
+    fresh.forEach(c => seen.add(c.file.replace(/_/g, ' ')));
+    const infos = await Promise.all(fresh.map(c => fileInfo(c.file)));
+    fresh.forEach((c, i) => { if (!infos[i].modern && out.length < n) { c.art = infos[i].art; out.push(c); } });
+    onPartial?.(out.slice());
+  };
+  const tries = [];
+  if (it?.kind === 'person') {
+    const p = story?.people?.find(x => x.id === it.ref?.id) || { name: q };
+    const qid = await qidOf(p);
+    if (qid) { await add(await commons(`haswbstatement:P180=${qid}`, 50), false); }   // fitxers que el representen (Wikidata «representa»)
+  }
+  for (const s of [`${q} ${ARTSY}`, q, keys.join(' ') + ' ' + ARTSY, keys.join(' ')]) {
+    if (out.length >= n) break;
+    await add(await commons(s, 50));
+  }
+  return out;
+}
+
+// ---------- cerca general a internet (gratuïta, sense clau) ----------
+// Openverse (WordPress): 800 milions d'imatges de Flickr, museus (Met, Smithsonian, Rijksmuseum…), Wikimedia…
+async function openverse(q, pages = 3) {
+  const out = [];
+  for (let page = 1; page <= pages; page++) {
+    const j = await get(`https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=20&page=${page}&mature=false`);
+    for (const r of j?.results || []) {
+      if (!r.url) continue;
+      out.push({
+        file: 'ov:' + r.id, src: r.thumbnail || r.url, full: r.url, crop: [r.url, r.thumbnail].filter(Boolean),
+        title: (r.title || q).slice(0, 100), credit: [r.creator, r.source || r.provider, (r.license || '').toUpperCase()].filter(Boolean).join(' · '),
+        meta: { artwork: false, title: (r.title || '').slice(0, 100), artist: r.creator || '', date: '', museum: r.source && r.source !== 'flickr' ? r.source.replace(/_/g, ' ') : '', desc: '' },
+      });
+    }
+    if (!j?.results?.length || j.page_count <= page) break;
+  }
+  return out;
+}
+// Art Institute of Chicago: obres d'art amb fitxa completa (títol, autor, data, museu)
+async function artic(q, limit = 25) {
+  const j = await get(`https://api.artic.edu/api/v1/artworks/search?q=${encodeURIComponent(q)}&limit=${limit}&fields=id,title,image_id,artist_display,date_display,medium_display`);
+  return (j?.data || []).filter(r => r.image_id).map(r => {
+    const iiif = `https://www.artic.edu/iiif/2/${r.image_id}/full/`;
+    return {
+      file: 'aic:' + r.id, src: iiif + '843,/0/default.jpg', full: iiif + '1686,/0/default.jpg', crop: [iiif + '1686,/0/default.jpg', iiif + '843,/0/default.jpg'],
+      title: r.title, credit: [r.artist_display?.split('\n')[0], 'Art Institute of Chicago'].filter(Boolean).join(' · '),
+      meta: { artwork: true, title: r.title, artist: (r.artist_display || '').split('\n')[0], date: r.date_display || '', museum: 'Art Institute of Chicago', desc: r.medium_display || '' },
+    };
+  });
+}
+
+/** Cerca general (per veu o escrita): Openverse + Art Institute of Chicago + Wikimedia, barrejades, fins a n. */
+export async function searchWeb(q, n = 50, onPartial) {
+  const lists = [[], [], []];
+  const merge = () => {
+    const out = [], seen = new Set();
+    for (let i = 0; out.length < n && i < 60; i++) for (const l of lists) { const c = l[i]; if (c && !seen.has(c.src)) { seen.add(c.src); out.push(c); } }
+    return out.slice(0, n);
+  };
+  await Promise.all([
+    openverse(q).then(l => { lists[0] = l; onPartial?.(merge()); }),
+    artic(q).then(l => { lists[1] = l; onPartial?.(merge()); }),
+    commons(q, 40).then(l => { lists[2] = l; onPartial?.(merge()); }),
+  ].map(p => p.catch(() => {})));
+  return merge();
+}

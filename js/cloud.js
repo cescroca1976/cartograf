@@ -1,0 +1,242 @@
+// Desat al núvol: Google Drive del compte que triïs, amb inici de sessió de Google al navegador.
+// Gratuït: fa servir l'API de Google Drive amb el permís «drive.file», que només deixa veure
+// i tocar els fitxers que crea aquesta mateixa web (no la resta del teu Drive).
+import { GOOGLE_CLIENT_ID } from './config.js';
+
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const API = 'https://www.googleapis.com/drive/v3';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+const ROOT_NAME = 'Cartògraf';
+const FOLDER = 'application/vnd.google-apps.folder';
+
+let token = null, tokenExp = 0, client = null, gisReady = null;
+const idOfUrl = new Map();   // blob: URL d'una imatge baixada de Drive → id del fitxer (per no tornar-la a pujar)
+const folderCache = new Map();
+
+export const clientId = () => (localStorage.getItem('gd-client-id') || GOOGLE_CLIENT_ID || '').trim();
+export const account = () => localStorage.getItem('gd-account') || '';
+export const setAccount = v => v ? localStorage.setItem('gd-account', v.trim()) : localStorage.removeItem('gd-account');
+export const configured = () => /\.apps\.googleusercontent\.com$/.test(clientId());
+export const connected = () => !!token && Date.now() < tokenExp;
+export const userEmail = () => localStorage.getItem('gd-email') || '';
+
+// el permís dura una hora: es guarda a la pestanya perquè una recàrrega no torni a demanar-lo
+try {
+  const t = JSON.parse(sessionStorage.getItem('gd-token') || 'null');
+  if (t && t.exp > Date.now() + 60e3) { token = t.token; tokenExp = t.exp; }
+} catch { /* res */ }
+
+function loadGIS() {
+  gisReady ||= new Promise((res, rej) => {
+    if (window.google?.accounts?.oauth2) return res();
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
+    s.onload = () => res(); s.onerror = () => { gisReady = null; rej(new Error('No s\'ha pogut carregar l\'inici de sessió de Google.')); };
+    document.head.appendChild(s);
+  });
+  return gisReady;
+}
+
+/**
+ * Inicia sessió amb Google. `choose` obre el selector de comptes; si no, fa servir el compte
+ * preferit (camp «Compte de Google») o el que ja tinguis obert al navegador.
+ */
+export async function signIn({ choose = false } = {}) {
+  if (!configured()) throw new Error('Falta l\'identificador de client de Google (⚙ → Google Drive).');
+  await loadGIS();
+  return new Promise((res, rej) => {
+    client = google.accounts.oauth2.initTokenClient({
+      client_id: clientId(),
+      scope: SCOPE,
+      callback: r => {
+        if (r.error) return rej(new Error(r.error_description || r.error));
+        token = r.access_token; tokenExp = Date.now() + (Number(r.expires_in) || 3600) * 1000 - 60e3;
+        sessionStorage.setItem('gd-token', JSON.stringify({ token, exp: tokenExp }));
+        whoAmI().then(e => { if (e) localStorage.setItem('gd-email', e); res(e); }).catch(() => res(''));
+      },
+      error_callback: e => rej(new Error(e?.type === 'popup_closed' ? 'Has tancat la finestra de Google.' : (e?.message || 'No s\'ha pogut iniciar la sessió.'))),
+    });
+    const hint = account();
+    client.requestAccessToken({ prompt: choose || !hint ? 'select_account' : '', ...(hint && !choose ? { hint, login_hint: hint } : {}) });
+  });
+}
+
+export function signOut() {
+  if (token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(token, () => {});
+  token = null; tokenExp = 0; folderCache.clear();
+  sessionStorage.removeItem('gd-token'); localStorage.removeItem('gd-email');
+}
+
+async function ensureToken() {
+  if (connected()) return token;
+  await signIn();
+  return token;
+}
+
+async function call(url, opts = {}) {
+  await ensureToken();
+  const r = await fetch(url, { ...opts, headers: { Authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
+  if (r.status === 401) { token = null; sessionStorage.removeItem('gd-token'); throw new Error('La sessió de Google ha caducat. Torna-hi.'); }
+  if (!r.ok) {
+    let msg = 'Google Drive HTTP ' + r.status;
+    try { msg = (await r.json()).error?.message || msg; } catch { /* res */ }
+    throw new Error(msg);
+  }
+  return r;
+}
+
+async function whoAmI() {
+  const r = await call(API + '/about?fields=user(emailAddress)');
+  return (await r.json()).user?.emailAddress || '';
+}
+
+const q = s => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+async function folder(name, parent = 'root') {
+  const key = parent + '/' + name;
+  if (folderCache.has(key)) return folderCache.get(key);
+  const query = `name='${q(name)}' and mimeType='${FOLDER}' and '${parent}' in parents and trashed=false`;
+  const r = await call(API + '/files?fields=files(id)&q=' + encodeURIComponent(query));
+  let id = (await r.json()).files?.[0]?.id;
+  if (!id) {
+    const c = await call(API + '/files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, mimeType: FOLDER, parents: [parent] }) });
+    id = (await c.json()).id;
+  }
+  folderCache.set(key, id);
+  return id;
+}
+export const rootFolder = () => folder(ROOT_NAME);
+
+/** Puja (o substitueix, si passes `id`) un fitxer petit o mitjà. */
+async function upload(blob, meta, id) {
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
+  form.append('file', blob);
+  const url = id ? `${UPLOAD}/files/${id}?uploadType=multipart&fields=id,name,webViewLink`
+    : `${UPLOAD}/files?uploadType=multipart&fields=id,name,webViewLink`;
+  if (id) delete meta.parents;
+  const r = await call(url, { method: id ? 'PATCH' : 'POST', body: form });
+  return r.json();
+}
+
+/** Pujada per trossos (vídeos grans), amb progrés. */
+async function uploadLarge(blob, meta, onProgress = () => {}) {
+  const init = await call(`${UPLOAD}/files?uploadType=resumable&fields=id,name,webViewLink`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': blob.type || 'application/octet-stream', 'X-Upload-Content-Length': String(blob.size) },
+    body: JSON.stringify(meta),
+  });
+  const loc = init.headers.get('Location');
+  if (!loc) return upload(blob, meta);   // si el navegador no deixa veure l'adreça, pujada normal
+  const CH = 16 * 1024 * 1024;
+  let start = 0;
+  for (;;) {
+    const end = Math.min(start + CH, blob.size);
+    const r = await fetch(loc, { method: 'PUT', headers: { 'Content-Range': `bytes ${start}-${end - 1}/${blob.size}` }, body: blob.slice(start, end) });
+    onProgress(end / blob.size);
+    if (r.status === 200 || r.status === 201) return r.json();
+    if (r.status !== 308) throw new Error('Pujada interrompuda (HTTP ' + r.status + ')');
+    const rg = r.headers.get('Range');
+    start = rg ? Number(rg.split('-')[1]) + 1 : end;
+  }
+}
+
+const safeName = s => (s || 'Història').replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 120) || 'Història';
+
+/** Llocs on una història guarda imatges. */
+function imageSlots(story) {
+  const out = [];
+  for (const im of story.doc?.images || []) out.push(im);
+  for (const e of story.events || []) for (const im of e.images || []) if (im) out.push(im);
+  for (const p of story.people || []) if (p.image) out.push(p.image);
+  return out;
+}
+
+async function srcToBlob(src) {
+  const r = await fetch(src);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.blob();
+}
+
+/**
+ * Desa una història a Drive (carpeta «Cartògraf»). Les imatges que no són d'internet
+ * (Word, del teu ordinador, retallades) es pugen a la subcarpeta «<títol> · imatges».
+ * Retorna { id, name, webViewLink }.
+ */
+export async function saveStory(story, { id = null, onProgress = () => {} } = {}) {
+  const root = await rootFolder();
+  const out = structuredClone(story);
+  const slots = imageSlots(out).filter(im => im.src && !/^https?:/i.test(im.src) && !/^gdrive:/.test(im.src));
+  let imgFolder = null, n = 0;
+  for (const im of slots) {
+    for (const key of ['src', 'full']) {
+      const src = im[key];
+      if (!src || /^https?:|^gdrive:/i.test(src)) continue;
+      if (idOfUrl.has(src)) { im[key] = 'gdrive:' + idOfUrl.get(src); continue; }
+      // imatge que ja era a Drive (la pestanya s'ha recarregat i l'adreça temporal ja no serveix)
+      if (/^blob:/.test(src) && im.gdrive?.[key]) { im[key] = 'gdrive:' + im.gdrive[key]; continue; }
+      try {
+        const blob = await srcToBlob(src);
+        imgFolder ||= await folder(safeName(story.title) + ' · imatges', root);
+        const ext = (blob.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg').replace('svg+xml', 'svg');
+        const f = await upload(blob, { name: `imatge-${Date.now()}-${n}.${ext}`, parents: [imgFolder] });
+        idOfUrl.set(src, f.id);
+        im[key] = 'gdrive:' + f.id;
+        (im.gdrive ||= {})[key] = f.id;
+      } catch (e) { console.warn('No s\'ha pogut pujar la imatge', src.slice(0, 80), e); }
+    }
+    onProgress(`Pujant imatges a Drive… ${++n}/${slots.length}`);
+  }
+  onProgress('Desant la història a Drive…');
+  const blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
+  const f = await upload(blob, { name: safeName(story.title) + '.cartograf.json', mimeType: 'application/json', parents: [root] }, id);
+  return f;
+}
+
+/** Llista les històries desades a Drive per aquesta web. */
+export async function listStories() {
+  const root = await rootFolder();
+  const query = `'${root}' in parents and trashed=false and name contains '.cartograf.json'`;
+  const r = await call(API + '/files?orderBy=modifiedTime desc&pageSize=100&fields=files(id,name,modifiedTime,size)&q=' + encodeURIComponent(query));
+  return (await r.json()).files || [];
+}
+
+/** Obre una història de Drive i converteix les seves imatges de Drive en adreces que el navegador pot mostrar. */
+export async function openStory(id, { onProgress = () => {} } = {}) {
+  const r = await call(`${API}/files/${id}?alt=media`);
+  return resolveImages(await r.json(), { onProgress });
+}
+
+/**
+ * Baixa les imatges de Drive d'una història (camps «gdrive:ID», o imatges que en recorden l'id
+ * a `gdrive` després d'una recàrrega de la pàgina) i les converteix en adreces locals.
+ */
+export async function resolveImages(story, { onProgress = () => {} } = {}) {
+  let n = 0;
+  const cache = new Map();
+  for (const im of imageSlots(story)) for (const key of ['src', 'full']) {
+    const src = im[key] || '';
+    const fid = /^gdrive:/.test(src) ? src.slice(7) : (/^blob:/.test(src) && im.gdrive?.[key]) || null;
+    if (!fid) continue;
+    if (!cache.has(fid)) {
+      try {
+        const b = await (await call(`${API}/files/${fid}?alt=media`)).blob();
+        const url = URL.createObjectURL(b);
+        idOfUrl.set(url, fid); cache.set(fid, url);
+      } catch (e) { console.warn('Imatge de Drive no trobada', fid, e); cache.set(fid, ''); }
+      onProgress(`Baixant imatges de Drive… ${++n}`);
+    }
+    (im.gdrive ||= {})[key] = fid;
+    im[key] = cache.get(fid);
+  }
+  return story;
+}
+
+/** Puja un vídeo gravat a «Cartògraf/Vídeos». */
+export async function saveVideo(blob, name, onProgress) {
+  const root = await rootFolder();
+  const vf = await folder('Vídeos', root);
+  return uploadLarge(blob, { name, parents: [vf] }, onProgress);
+}
+
+export const folderLink = async () => 'https://drive.google.com/drive/folders/' + await rootFolder();

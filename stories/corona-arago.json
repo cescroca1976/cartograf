@@ -1,0 +1,235 @@
+{
+  "title": "La Corona d'Aragó a la Mediterrània",
+  "subtitle": "De la unió dinàstica de 1137 a la conquesta de Nàpols",
+  "lang": "ca",
+  "start": 1130,
+  "end": 1450,
+  "camera": { "center": [5.5, 40.2], "zoom": 4.2, "pitch": 30, "bearing": 0 },
+  "realms": [
+    { "id": "arago", "name": "Corona d'Aragó", "color": "#c9472f" },
+    { "id": "aragoK", "name": "Regne d'Aragó", "color": "#d9a93a" },
+    { "id": "barcelona", "name": "Comtat de Barcelona", "color": "#b5452f" },
+    { "id": "mallorca", "name": "Regne de Mallorca", "color": "#e8913a" },
+    { "id": "andalus", "name": "Al-Andalus", "color": "#3f8f5f" },
+    { "id": "castella", "name": "Castella i Lleó", "color": "#7a5ba6" },
+    { "id": "navarra", "name": "Navarra", "color": "#2a9d8f" },
+    { "id": "portugal", "name": "Portugal", "color": "#3a6ea5" },
+    { "id": "sicilia", "name": "Regne de Sicília", "color": "#5f7f99" },
+    { "id": "sardenya", "name": "Jutjats sards", "color": "#8f8a62" }
+  ],
+  "initial": {
+    "aragoK": ["ESP-5825", "ESP-5853"],
+    "barcelona": ["ESP-5809", "ESP-5820", "ESP-5846"],
+    "andalus": ["ESP-5831", "ESP-5847", "ESP-5814", "ESP-5849*", "ESP-5803", "ESP-5836", "ESP-5808*", "ESP-5804", "ESP-5821", "ESP-5834", "ESP-5844", "ESP-5812", "ESP-5824", "ESP-5817", "ESP-5826", "ESP-5807", "ESP-5811", "ESP-5802", "ESP-5818", "ESP-5816", "PRT-746", "PRT-5498", "PRT-748", "PRT-744", "PRT-747", "PRT-743", "PRT-745", "PRT-751"],
+    "castella": ["ESP-5827", "ESP-5832", "ESP-5838", "ESP-5840", "ESP-5805", "ESP-5813", "ESP-5830", "ESP-5852", "ESP-5841", "ESP-5850", "ESP-5839", "ESP-5810*", "ESP-5845", "ESP-5843", "ESP-5806", "ESP-5833", "ESP-5822", "ESP-5848", "ESP-5828", "ESP-5851"],
+    "navarra": ["ESP-5837", "ESP-5801", "ESP-5823"],
+    "portugal": ["PRT-741", "PRT-749", "PRT-754", "PRT-756", "PRT-750", "PRT-739", "PRT-755", "PRT-753", "PRT-752", "PRT-740"],
+    "sicilia": ["r:ITA:Sicily", "r:ITA:Calabria", "r:ITA:Apulia", "r:ITA:Basilicata", "r:ITA:Campania", "r:ITA:Molise", "r:ITA:Abruzzo"],
+    "sardenya": ["r:ITA:Sardegna"]
+  },
+  "events": [
+    {
+      "year": 1137, "date": "11 d'agost de 1137", "title": "Neix la Corona d'Aragó",
+      "text": "A Barbastre es pacten les esposalles de Peronella, hereva del Regne d'Aragó, amb Ramon Berenguer IV, comte de Barcelona. Els dos territoris queden units sota una mateixa dinastia, però cadascun conserva les seves lleis i institucions.",
+      "places": [{ "name": "Barbastre", "coord": [0.126, 42.036] }, { "name": "Barcelona", "coord": [2.170, 41.387] }, { "name": "Saragossa", "coord": [-0.889, 41.649] }],
+      "territory": [{ "realm": "arago", "add": ["ESP-5825", "ESP-5853", "ESP-5809", "ESP-5820", "ESP-5846"] }],
+      "camera": { "center": [0.9, 41.5], "zoom": 6.1, "pitch": 40 }
+    },
+    {
+      "year": 1149, "date": "1148 – 1149", "title": "Tortosa i Lleida",
+      "text": "Amb l'ajuda d'una flota genovesa, Ramon Berenguer IV pren Tortosa el desembre de 1148. Un any després cau Lleida, i la frontera amb al-Andalus baixa fins a l'Ebre.",
+      "places": [{ "name": "Tortosa", "coord": [0.521, 40.812] }, { "name": "Lleida", "coord": [0.620, 41.617] }],
+      "arrows": [
+        { "kind": "fleet", "realm": "arago", "path": [[2.170, 41.38], [1.6, 41.05], [0.95, 40.72], [0.521, 40.812]], "label": "Flota" },
+        { "kind": "army", "realm": "arago", "path": [[2.170, 41.387], [1.45, 41.65], [0.62, 41.617]] }
+      ],
+      "territory": [{ "realm": "arago", "add": ["ESP-5831"] }]
+    },
+    {
+      "year": 1171, "title": "Alfons el Cast pren Terol",
+      "text": "El primer rei que governa alhora Aragó i Catalunya, Alfons el Cast, empeny la frontera cap al sud i ocupa Terol, que es repobla com a plaça forta davant dels almohades.",
+      "places": [{ "name": "Terol", "coord": [-1.106, 40.344] }],
+      "arrows": [{ "kind": "army", "realm": "arago", "path": [[-0.889, 41.649], [-1.2, 41.0], [-1.106, 40.344]] }],
+      "territory": [{ "realm": "arago", "add": ["ESP-5847"] }]
+    },
+    {
+      "year": 1172, "title": "El Rosselló s'incorpora",
+      "text": "Gerard II, l'últim comte del Rosselló, mor sense descendència i llega el comtat a Alfons el Cast. La Corona s'estén a l'altre costat dels Pirineus.",
+      "places": [{ "name": "Perpinyà", "coord": [2.895, 42.699] }],
+      "territory": [{ "realm": "arago", "add": ["FRA-5337"] }]
+    },
+    {
+      "year": 1204, "title": "Montpeller, per matrimoni",
+      "text": "Pere el Catòlic es casa amb Maria de Montpeller i la senyoria passa a la casa de Barcelona. La Corona arriba a tenir una gran influència en el sud de França.",
+      "places": [{ "name": "Montpeller", "coord": [3.877, 43.611] }],
+      "territory": [{ "realm": "arago", "add": ["FRA-5307"] }]
+    },
+    {
+      "year": 1212, "date": "16 de juliol de 1212", "title": "Batalla de les Navas de Tolosa",
+      "text": "Castella, Aragó i Navarra s'alien contra el califat almohade i el derroten a Sierra Morena. És el principi de la fi del poder musulmà a la península.",
+      "places": [{ "name": "Las Navas de Tolosa", "coord": [-3.58, 38.28] }, { "name": "Toledo", "coord": [-4.027, 39.857] }],
+      "arrows": [
+        { "kind": "army", "realm": "arago", "path": [[-0.889, 41.649], [-2.3, 40.6], [-3.3, 39.2], [-3.58, 38.32]], "label": "Pere el Catòlic" },
+        { "kind": "army", "realm": "castella", "path": [[-4.027, 39.857], [-3.9, 39.0], [-3.62, 38.33]], "label": "Alfons VIII" }
+      ],
+      "territory": [{ "realm": "castella", "add": ["ESP-5816"] }]
+    },
+    {
+      "year": 1213, "date": "12 de setembre de 1213", "title": "La derrota de Muret",
+      "text": "Pere el Catòlic travessa els Pirineus per defensar els seus vassalls occitans de la croada contra els càtars. Mor a Muret davant de Simó de Montfort, i amb ell s'acaba l'expansió cap al nord.",
+      "places": [{ "name": "Muret", "coord": [1.327, 43.462] }],
+      "arrows": [{ "kind": "army", "realm": "arago", "path": [[2.170, 41.387], [1.9, 42.3], [1.6, 42.9], [1.33, 43.42]] }]
+    },
+    {
+      "year": 1229, "date": "Setembre – desembre de 1229", "title": "La conquesta de Mallorca",
+      "text": "Una flota de més de cent cinquanta naus surt de Salou, Cambrils i Tarragona. Jaume I desembarca a Santa Ponça i el 31 de desembre pren Madina Mayurqa, l'actual Palma.",
+      "places": [{ "name": "Salou", "coord": [1.140, 41.075] }, { "name": "Santa Ponça", "coord": [2.474, 39.509] }, { "name": "Palma", "coord": [2.650, 39.570] }],
+      "arrows": [{ "kind": "fleet", "realm": "arago", "path": [[1.14, 41.06], [1.7, 40.5], [2.25, 39.85], [2.47, 39.52]], "label": "Flota de Jaume I" }],
+      "territory": [{ "realm": "arago", "add": ["ESP-5808"] }]
+    },
+    {
+      "year": 1233, "title": "Comença la conquesta de València",
+      "text": "Blasco d'Alagó ocupa Morella i Jaume I posa setge a Borriana, que cau el juliol de 1233. Aviat s'hi afegeix Peníscola, i tot el nord de l'actual País Valencià passa a la Corona.",
+      "places": [{ "name": "Morella", "coord": [-0.098, 40.620] }, { "name": "Borriana", "coord": [-0.085, 39.889] }],
+      "arrows": [{ "kind": "army", "realm": "arago", "path": [[-1.106, 40.344], [-0.55, 40.25], [-0.085, 39.9]] }],
+      "territory": [{ "realm": "arago", "add": ["ESP-5814"] }]
+    },
+    {
+      "year": 1235, "date": "8 d'agost de 1235", "title": "Eivissa",
+      "text": "Guillem de Montgrí, arquebisbe electe de Tarragona, conquereix Eivissa i Formentera en nom del rei. Menorca, en canvi, segueix sota govern musulmà com a vassalla de la Corona.",
+      "places": [{ "name": "Eivissa", "coord": [1.432, 38.909] }],
+      "arrows": [{ "kind": "fleet", "realm": "arago", "path": [[2.6, 39.53], [2.0, 39.15], [1.47, 38.93]] }],
+      "territory": [{ "realm": "arago", "add": ["ESP-5808-3", "ESP-5808-4"] }]
+    },
+    {
+      "year": 1236, "date": "29 de juny de 1236", "title": "Castella pren Còrdova",
+      "text": "Ferran III de Castella entra a Còrdova, l'antiga capital del califat. Lleó ja havia ocupat Càceres i Badajoz.",
+      "places": [{ "name": "Còrdova", "coord": [-4.779, 37.888] }],
+      "arrows": [{ "kind": "army", "realm": "castella", "path": [[-4.027, 39.857], [-4.4, 38.8], [-4.75, 37.93]] }],
+      "territory": [{ "realm": "castella", "add": ["ESP-5817", "ESP-5807", "ESP-5811", "ESP-5818"] }]
+    },
+    {
+      "year": 1238, "date": "28 de setembre de 1238", "title": "Jaume I entra a València",
+      "text": "Després de la victòria del Puig, Jaume I assetja València. El governador Zayyan negocia la rendició i el rei hi entra el 9 d'octubre. Neix el Regne de València, amb furs propis.",
+      "places": [{ "name": "el Puig", "coord": [-0.303, 39.588] }, { "name": "València", "coord": [-0.376, 39.470] }],
+      "arrows": [{ "kind": "army", "realm": "arago", "path": [[-0.085, 39.889], [-0.25, 39.68], [-0.303, 39.59], [-0.37, 39.48]] }],
+      "territory": [{ "realm": "arago", "add": ["ESP-5849*"] }]
+    },
+    {
+      "year": 1244, "date": "26 de març de 1244", "title": "El Tractat d'Almirra",
+      "text": "Jaume I i l'infant Alfons de Castella fixen la frontera entre les dues corones a la línia de Biar a Busot. Múrcia i el sud de l'actual província d'Alacant queden per a Castella.",
+      "places": [{ "name": "Almirra", "coord": [-0.770, 38.687] }, { "name": "Biar", "coord": [-0.766, 38.630] }],
+      "territory": [{ "realm": "castella", "add": ["ESP-5836", "ESP-5803", "ESP-5802"] }]
+    },
+    {
+      "year": 1248, "date": "23 de novembre de 1248", "title": "Sevilla i l'Algarve",
+      "text": "Ferran III pren Sevilla després d'un setge de més d'un any, i Portugal completa la conquesta de l'Algarve el 1249. Al-Andalus es redueix al Regne de Granada.",
+      "places": [{ "name": "Sevilla", "coord": [-5.984, 37.389] }, { "name": "Faro", "coord": [-7.935, 37.019] }],
+      "arrows": [{ "kind": "army", "realm": "castella", "path": [[-4.779, 37.888], [-5.4, 37.6], [-5.95, 37.41]] }],
+      "territory": [
+        { "realm": "castella", "add": ["ESP-5844", "ESP-5826", "ESP-5824", "ESP-5812"] },
+        { "realm": "portugal", "add": ["PRT-746", "PRT-5498", "PRT-748", "PRT-744", "PRT-747", "PRT-743", "PRT-745", "PRT-751"] }
+      ]
+    },
+    {
+      "year": 1276, "date": "27 de juliol de 1276", "title": "Mor Jaume I: neix el Regne de Mallorca",
+      "text": "Jaume I mor a Alzira i el seu testament divideix els dominis. Pere rep Aragó, Catalunya i València. Jaume rep el nou Regne de Mallorca, amb les Balears, el Rosselló, la Cerdanya i Montpeller.",
+      "places": [{ "name": "Alzira", "coord": [-0.435, 39.152] }, { "name": "Palma", "coord": [2.650, 39.570] }, { "name": "Perpinyà", "coord": [2.895, 42.699] }],
+      "territory": [{ "realm": "mallorca", "add": ["ESP-5808", "ESP-5808-3", "ESP-5808-4", "FRA-5337", "FRA-5307"] }],
+      "camera": { "center": [1.8, 41.0], "zoom": 5.3, "pitch": 35 }
+    },
+    {
+      "year": 1282, "date": "30 d'agost de 1282", "title": "Les Vespres Sicilianes",
+      "text": "Els sicilians es revolten contra Carles d'Anjou. Pere el Gran, casat amb Constança de Hohenstaufen, salpa des d'Alcoll, a la costa africana, desembarca a Trapani i és proclamat rei de Sicília a Palerm.",
+      "places": [{ "name": "Alcoll", "coord": [6.565, 37.006] }, { "name": "Trapani", "coord": [12.513, 38.018] }, { "name": "Palerm", "coord": [13.361, 38.116] }],
+      "arrows": [{ "kind": "fleet", "realm": "arago", "path": [[6.6, 37.05], [8.8, 37.6], [11.0, 38.0], [12.45, 38.02]], "label": "Flota de Pere el Gran" }],
+      "territory": [{ "realm": "arago", "add": ["r:ITA:Sicily"] }],
+      "camera": { "center": [10.4, 38.6], "zoom": 5.4, "pitch": 35 }
+    },
+    {
+      "year": 1287, "date": "Gener de 1287", "title": "Alfons el Franc pren Menorca",
+      "text": "La flota d'Alfons el Franc surt de Salou, fa escala a Mallorca i desembarca a Menorca. L'illa, que fins llavors era vassalla, passa a ser domini directe de la Corona.",
+      "places": [{ "name": "Maó", "coord": [4.265, 39.889] }],
+      "arrows": [{ "kind": "fleet", "realm": "arago", "path": [[1.14, 41.06], [2.0, 40.4], [3.1, 39.95], [4.2, 39.9]] }],
+      "territory": [{ "realm": "arago", "add": ["ESP-5808-2"] }]
+    },
+    {
+      "year": 1296, "date": "Abril de 1296", "title": "Jaume II pren Alacant i Múrcia",
+      "text": "Aprofitant la crisi interna de Castella, Jaume II ocupa Alacant i avança fins al Regne de Múrcia.",
+      "places": [{ "name": "Alacant", "coord": [-0.481, 38.345] }, { "name": "Múrcia", "coord": [-1.130, 37.992] }],
+      "arrows": [{ "kind": "army", "realm": "arago", "path": [[-0.376, 39.47], [-0.55, 38.9], [-0.49, 38.36], [-1.12, 38.0]] }],
+      "territory": [{ "realm": "arago", "add": ["ESP-5803", "ESP-5836"] }]
+    },
+    {
+      "year": 1303, "date": "Setembre de 1303", "title": "La Companyia Catalana d'Orient",
+      "text": "Roger de Flor i uns sis mil almogàvers, sense feina després de la pau de Caltabellotta, salpen de Messina per lluitar per a l'emperador bizantí contra els turcs.",
+      "places": [{ "name": "Messina", "coord": [15.554, 38.193] }, { "name": "Constantinoble", "coord": [28.976, 41.008] }],
+      "arrows": [{ "kind": "fleet", "realm": "arago", "path": [[15.6, 38.15], [18.5, 37.2], [21.8, 36.45], [24.6, 37.6], [26.2, 40.05], [27.6, 40.75], [28.9, 41.0]], "label": "Almogàvers" }],
+      "camera": { "center": [21.5, 38.8], "zoom": 4.6, "pitch": 30 }
+    },
+    {
+      "year": 1304, "date": "8 d'agost de 1304", "title": "La sentència de Torrellas",
+      "text": "Un arbitratge entre Aragó i Castella, completat a Elx el 1305, reparteix el territori conquerit. El nord d'Alacant queda per a la Corona i Múrcia torna a Castella.",
+      "places": [{ "name": "Torrellas", "coord": [-1.866, 41.897] }, { "name": "Elx", "coord": [-0.701, 38.267] }],
+      "territory": [{ "realm": "castella", "add": ["ESP-5836"] }]
+    },
+    {
+      "year": 1311, "date": "15 de març de 1311", "title": "La batalla del Cefís",
+      "text": "Els almogàvers aniquilen la cavalleria franca del duc Gautier de Brienne a Beòcia i s'apoderen del Ducat d'Atenes. El 1319 s'hi afegirà el de Neopàtria, i tots dos queden sota la Corona de Sicília.",
+      "places": [{ "name": "Tebes", "coord": [23.319, 38.321] }, { "name": "Atenes", "coord": [23.727, 37.984] }],
+      "arrows": [{ "kind": "army", "realm": "arago", "path": [[26.67, 40.41], [24.0, 40.6], [22.4, 39.6], [22.9, 38.8], [23.3, 38.4]], "label": "Companyia Catalana" }],
+      "territory": [{ "realm": "arago", "add": ["GRC-2884*", "GRC-2989*"] }]
+    },
+    {
+      "year": 1323, "date": "Juny de 1323", "title": "Desembarcament a Sardenya",
+      "text": "L'infant Alfons surt de Portfangós, al delta de l'Ebre, i desembarca al sud-oest de Sardenya. Vila d'Esglésies es rendeix el 1324 i Càller, el 1326. El jutjat d'Arborea es manté independent.",
+      "places": [{ "name": "Portfangós", "coord": [0.85, 40.68] }, { "name": "Vila d'Esglésies", "coord": [8.537, 39.311] }, { "name": "Càller", "coord": [9.110, 39.223] }],
+      "arrows": [{ "kind": "fleet", "realm": "arago", "path": [[0.9, 40.65], [3.5, 40.0], [6.5, 39.3], [8.4, 39.05]], "label": "Flota de l'infant Alfons" }],
+      "territory": [{ "realm": "arago", "add": ["ITA-5371*", "ITA-5378*", "ITA-5372*", "ITA-5374*", "ITA-5375*"] }],
+      "camera": { "center": [5.0, 39.9], "zoom": 5.2, "pitch": 30 }
+    },
+    {
+      "year": 1343, "date": "1343 – 1344", "title": "Pere el Cerimoniós reincorpora Mallorca",
+      "text": "Pere el Cerimoniós acusa de deslleialtat el seu cunyat Jaume III, desembarca a Mallorca el 1343 i l'any següent ocupa el Rosselló. El Regne de Mallorca torna a la Corona.",
+      "places": [{ "name": "Palma", "coord": [2.650, 39.570] }, { "name": "Perpinyà", "coord": [2.895, 42.699] }],
+      "arrows": [
+        { "kind": "fleet", "realm": "arago", "path": [[2.17, 41.37], [2.5, 40.4], [2.62, 39.6]] },
+        { "kind": "army", "realm": "arago", "path": [[2.17, 41.39], [2.6, 42.05], [2.88, 42.66]] }
+      ],
+      "territory": [{ "realm": "arago", "add": ["ESP-5808", "ESP-5808-3", "ESP-5808-4", "FRA-5337"] }]
+    },
+    {
+      "year": 1349, "date": "25 d'octubre de 1349", "title": "Montpeller es ven a França",
+      "text": "Per finançar la recuperació del seu regne, Jaume III ven Montpeller al rei de França. Mor aquell mateix any a la batalla de Llucmajor, i la senyoria es perd per sempre.",
+      "places": [{ "name": "Montpeller", "coord": [3.877, 43.611] }, { "name": "Llucmajor", "coord": [2.890, 39.490] }],
+      "territory": [{ "realm": "mallorca", "remove": ["FRA-5307"] }]
+    },
+    {
+      "year": 1388, "date": "1388 – 1390", "title": "Es perden Atenes i Neopàtria",
+      "text": "El florentí Neri Acciaiuoli ocupa Atenes el 1388 i, dos anys després, cau Neopàtria. S'acaba gairebé un segle de domini català a Grècia.",
+      "places": [{ "name": "Atenes", "coord": [23.727, 37.984] }],
+      "territory": [{ "realm": "arago", "remove": ["GRC-2884*", "GRC-2989*"] }]
+    },
+    {
+      "year": 1412, "date": "28 de juny de 1412", "title": "El Compromís de Casp",
+      "text": "Martí l'Humà havia mort el 1410 sense hereu. Nou compromissaris dels tres regnes escullen Ferran d'Antequera, de la dinastia castellana dels Trastàmara.",
+      "places": [{ "name": "Casp", "coord": [-0.040, 41.233] }],
+      "camera": { "center": [0.2, 41.0], "zoom": 5.8, "pitch": 40 }
+    },
+    {
+      "year": 1420, "title": "Alfons el Magnànim, a Sardenya i Còrsega",
+      "text": "Alfons el Magnànim compra els drets del jutjat d'Arborea i completa el domini de Sardenya. En canvi, el setge de Bonifacio, a Còrsega, fracassa.",
+      "places": [{ "name": "l'Alguer", "coord": [8.320, 40.560] }, { "name": "Bonifacio", "coord": [9.159, 41.387] }],
+      "arrows": [{ "kind": "fleet", "realm": "arago", "path": [[0.9, 40.65], [4.5, 40.8], [8.2, 40.6], [8.9, 41.2], [9.15, 41.36]], "label": "Alfons el Magnànim" }],
+      "territory": [{ "realm": "arago", "add": ["ITA-5373*", "ITA-5376*", "ITA-5377*"] }]
+    },
+    {
+      "year": 1442, "date": "2 de juny de 1442", "title": "La conquesta de Nàpols",
+      "text": "Després de gairebé vint anys de guerra contra els Anjou, Alfons el Magnànim entra a Nàpols, que es converteix en la seva capital. La Corona arriba a la seva màxima extensió.",
+      "places": [{ "name": "Gaeta", "coord": [13.570, 41.213] }, { "name": "Nàpols", "coord": [14.268, 40.852] }],
+      "arrows": [{ "kind": "army", "realm": "arago", "path": [[13.57, 41.22], [13.95, 41.12], [14.24, 40.87]] }],
+      "territory": [{ "realm": "arago", "add": ["r:ITA:Campania", "r:ITA:Calabria", "r:ITA:Apulia", "r:ITA:Basilicata", "r:ITA:Molise", "r:ITA:Abruzzo"] }],
+      "camera": { "center": [8.5, 40.0], "zoom": 4.5, "pitch": 30 }
+    }
+  ]
+}
