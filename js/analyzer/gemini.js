@@ -29,7 +29,7 @@ export async function listModels(key) {
     for (const m of j.models || []) {
       const id = m.name.replace(/^models\//, '');
       if (!(m.supportedGenerationMethods || []).includes('generateContent')) continue;
-      if (!/^gemini/.test(id) || /embedding|tts|image|audio|live|native/i.test(id)) continue;
+      if (!/^gemini/.test(id) || /embedding|tts|image|audio|live|native/i.test(id) || retired().includes(id)) continue;
       out.push({ id, name: m.displayName || id, maxOut: m.outputTokenLimit || 8192 });
     }
     if (!j.nextPageToken) break;
@@ -100,45 +100,52 @@ export async function runGemini(prompt, { key, model = DEFAULT_MODEL, search = f
 // ---------- límits del nivell gratuït ----------
 // Els límits van per projecte i per model: peticions per minut (RPM), tokens per minut (TPM) i
 // peticions per dia (RPD, es reinicia a mitjanit de Califòrnia = 9:00 a Catalunya).
-const EXH = 'gemini-exhausted';
+const EXH = 'gemini-exhausted2', GONE = 'gemini-retired';
 const today = () => new Date(Date.now() - 8 * 3600e3).toISOString().slice(0, 10);   // dia del Pacífic (aprox.)
 function exhausted() { try { const v = JSON.parse(localStorage.getItem(EXH) || '{}'); return v.day === today() ? v.models || [] : []; } catch { return []; } }
 function markExhausted(model) { const m = [...new Set([...exhausted(), model])]; localStorage.setItem(EXH, JSON.stringify({ day: today(), models: m })); }
-const STATIC = ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
-const fallbacks = () => { let l = []; try { l = JSON.parse(localStorage.getItem('gemini-models') || '[]'); } catch { /* res */ } return [...new Set([...l, ...STATIC])]; };
+function retired() { try { return JSON.parse(localStorage.getItem(GONE) || '[]'); } catch { return []; } }
+function markRetired(model) { localStorage.setItem(GONE, JSON.stringify([...new Set([...retired(), model])])); }
+// models de reserva: els «flash» que la teva clau té disponibles (llista de «Carrega models»), més l'àlies de Google
+const fallbacks = () => { let l = []; try { l = JSON.parse(localStorage.getItem('gemini-models') || '[]'); } catch { /* res */ } return [...new Set([...l, 'gemini-flash-latest', 'gemini-flash-lite-latest'])]; };
+const usable = m => !exhausted().includes(m) && !retired().includes(m);
 
-/** Llegeix el detall d'un error 429: quin límit (per minut o per dia) i quant cal esperar. */
-async function quotaInfo(r) {
+/** Llegeix el detall d'un error: quin límit (per minut o per dia), quant cal esperar, o si el model ja no existeix. */
+async function errInfo(r) {
   let j = null;
   try { j = await r.clone().json(); } catch { /* res */ }
   const det = j?.error?.details || [];
   const ids = det.flatMap(d => (d.violations || []).map(v => v.quotaId || v.quotaMetric || '')).join(' ');
   const delay = det.map(d => d.retryDelay).find(Boolean);
-  return { daily: /PerDay/i.test(ids), wait: delay ? parseFloat(delay) : 0, ids, msg: j?.error?.message || '' };
+  const msg = j?.error?.message || '';
+  return { daily: /PerDay/i.test(ids), wait: delay ? parseFloat(delay) : 0, ids, msg,
+    gone: r.status === 404 || /no longer available|not found|is not supported|deprecated|retired/i.test(msg) };
 }
 
 /**
- * Envia la petició; si topa amb el límit per minut espera i ho torna a provar, i si el model
- * ha gastat el límit del dia prova automàticament un altre model «flash» (cada model té el seu límit).
+ * Envia la petició amb el model triat. Si topa amb el límit per minut, espera i ho torna a provar.
+ * Si el model ha gastat el límit del dia o Google l'ha retirat, prova un altre «flash».
+ * Si no en funciona cap, es retorna l'error del model que havies triat.
  */
 async function postWithQuota(model, body, key, signal) {
   const tried = new Set();
-  const FALLBACK = fallbacks();
-  let cur = exhausted().includes(model) ? (FALLBACK.find(m => !exhausted().includes(m)) || model) : model;
-  for (let attempt = 0; attempt < 6; attempt++) {
+  let cur = model, first = null;
+  for (let attempt = 0; attempt < 8 && cur; attempt++) {
     tried.add(cur);
     const r = await post(cur, body, key, signal);
-    if (r.status === 404 && cur !== model) { cur = FALLBACK.find(m => !tried.has(m) && !exhausted().includes(m)); if (!cur) return r; continue; }
-    if (r.status !== 429) { r.usedModel = cur; return r; }
-    const q = await quotaInfo(r);
-    console.warn('Gemini 429', cur, q);
-    if (!q.daily && q.wait && q.wait <= 70 && attempt < 2) { await new Promise(res => setTimeout(res, (q.wait + 1) * 1000)); continue; }
-    if (q.daily || !q.wait) markExhausted(cur);
-    const next = FALLBACK.find(m => !tried.has(m) && !exhausted().includes(m));
-    if (!next) { r.quota = q; return r; }
-    cur = next;
+    if (r.ok) { r.usedModel = cur; return r; }
+    if (r.status !== 429 && r.status !== 404 && r.status !== 400) { r.usedModel = cur; return r; }
+    const q = await errInfo(r);
+    if (r.status === 400 && !q.gone) { r.usedModel = cur; return r; }   // altres errors 400: ho decideix runGemini
+    console.warn('Gemini', r.status, cur, q);
+    r.quota = q;
+    if (!first) { first = r; r.usedModel = cur; }
+    if (q.gone) markRetired(cur);
+    else if (!q.daily && attempt < 2) { await new Promise(res => setTimeout(res, (Math.min(q.wait || 30, 70) + 1) * 1000)); tried.delete(cur); continue; }
+    else if (q.daily) markExhausted(cur);
+    cur = fallbacks().find(m => !tried.has(m) && usable(m));
   }
-  return post(cur, body, key, signal);
+  return first;
 }
 
 function post(model, body, key, signal) {
@@ -160,7 +167,7 @@ async function errText(r) {
   }
   if (r.status === 400 && /API key/i.test(msg)) msg = 'La clau de Gemini no és vàlida.';
   if (r.status === 403) msg = 'La clau no té permís per a aquest model (' + msg + ').';
-  return msg;
+  return (r.usedModel ? `[${r.usedModel}] ` : '') + msg;
 }
 
 /** Repara un JSON tallat per límit de sortida: tanca l'últim esdeveniment complet. */
