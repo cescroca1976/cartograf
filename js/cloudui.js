@@ -51,7 +51,8 @@ function render() {
       <label>Identificador de client de Google
         <input type="text" id="gd-cid" placeholder="…apps.googleusercontent.com" value="${esc(cid)}"></label>
       <label class="row"><input type="checkbox" id="gd-vid" ${localStorage.getItem('gd-video') !== '0' ? 'checked' : ''}> Puja els vídeos gravats a Drive</label>
-    </details>`;
+    </details>
+    <p class="hint">Cada persona entra amb el seu compte de Google i desa al seu Drive. <a href="privacitat.html" target="_blank">Privacitat</a> · <a href="sobre.html" target="_blank">Sobre Cartògraf</a></p>`;
   const st = t => { const el = panel.querySelector('#drive-status'); if (el) el.innerHTML = t; };
   const act = (a, fn) => { const b = panel.querySelector(`[data-a=${a}]`); if (b) b.onclick = async () => { try { await fn(); } catch (e) { st('⚠ ' + esc(e.message)); } }; };
   act('in', async () => { st('Obrint Google…'); await cloud.signIn(); refreshBtn(); render(); });

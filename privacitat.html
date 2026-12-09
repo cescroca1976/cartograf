@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ca">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Política de privacitat · Cartògraf</title>
+<style>
+  body { margin: 0; font: 16px/1.6 system-ui, sans-serif; background: #0d121a; color: #e9e4d8; }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 24px 64px; }
+  h1, h2 { font-family: Georgia, serif; color: #f2c779; }
+  a { color: #f2c779; }
+  .en { color: #b8b1a3; border-top: 1px solid #2a3240; margin-top: 40px; padding-top: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Política de privacitat</h1>
+  <p>Última actualització: 9 de desembre de 2026.</p>
+  <p><a href="sobre.html">Cartògraf</a> és una aplicació web gratuïta que funciona del tot al teu navegador. No té servidor propi: el responsable de l'aplicació no rep, no guarda i no veu cap dada teva.</p>
+
+  <h2>Google Drive (opcional)</h2>
+  <ul>
+    <li>Si prems «Inicia sessió amb Google», l'inici de sessió es fa a la pàgina de Google. Cartògraf no veu mai la teva contrasenya.</li>
+    <li>Cartògraf només demana el permís <code>https://www.googleapis.com/auth/drive.file</code>, que li deixa crear fitxers al teu Google Drive i tornar a obrir <b>només els fitxers que ell mateix ha creat</b>. No pot veure ni tocar la resta del teu Drive.</li>
+    <li>També llegeix la teva adreça de correu (a través de l'API de Drive) només per mostrar-te amb quin compte has iniciat sessió.</li>
+    <li>Els fitxers (històries, imatges i vídeos) es desen a la carpeta «Cartògraf» del teu Drive i són teus. Els pots esborrar quan vulguis des de Google Drive.</li>
+    <li>El permís de Google dura com a molt una hora i es guarda només a la pestanya del navegador. Pots retirar l'accés en qualsevol moment a <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+    <li>Les dades obtingudes de les API de Google no s'envien a cap altre lloc, no es venen ni es fan servir per a publicitat ni per entrenar models d'IA. L'ús compleix la <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, inclosos els requisits d'ús limitat (Limited Use).</li>
+  </ul>
+
+  <h2>Dades al teu navegador</h2>
+  <p>Algunes preferències, el text que estàs editant i, si la poses, la teva clau de Gemini es guarden només al teu navegador (localStorage i IndexedDB). No s'envien al responsable de l'aplicació.</p>
+
+  <h2>Serveis externs</h2>
+  <p>Per dibuixar el mapa i buscar dades, el navegador es connecta directament a serveis públics: proveïdors de mapes (Esri, EOX, AWS), Wikidata, Wikipedia i Wikimedia Commons. Si fas servir Gemini amb la teva clau, el text s'envia a Google segons les condicions de Google AI Studio. Cadascun d'aquests serveis té la seva pròpia política de privacitat.</p>
+
+  <h2>Contacte</h2>
+  <p>Per a qualsevol dubte: <a href="https://github.com/cescroca1976/cartograf/issues">github.com/cescroca1976/cartograf/issues</a>.</p>
+
+  <div class="en">
+    <h2>English summary</h2>
+    <p>Cartògraf runs entirely in your browser and has no server; the developer never receives your data. If you sign in with Google, the app requests only the <code>drive.file</code> scope, which lets it create files in your Google Drive and access only the files it created. Your email is read only to show which account is signed in. Data from Google APIs is not transferred elsewhere, sold, used for ads or used to train AI models, and its use complies with the Google API Services User Data Policy, including the Limited Use requirements. You can revoke access at any time at myaccount.google.com/permissions.</p>
+  </div>
+</main>
+</body>
+</html>
