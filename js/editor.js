@@ -228,7 +228,7 @@ export class Editor {
         const t0 = Date.now();
         status(`Enviant el text a ${esc(model)}… (amb textos llargs pot trigar 1-3 minuts)`);
         try {
-          const { text: out, truncated } = await runGemini(promptFor(), {
+          const { text: out, truncated, model: usedModel } = await runGemini(promptFor(), {
             key, model, search, maxOut, signal: ctrl.signal,
             onProgress: n => status(`Gemini està escrivint la història… ${n.toLocaleString('ca')} caràcters · ${Math.round((Date.now() - t0) / 1000)} s`),
           });
@@ -238,7 +238,7 @@ export class Editor {
           story.generatedBy = 'gemini:' + model;
           this.loadStoryFn(await finish(story));
           saveLocal(this.story);
-          status(`✓ ${this.story.events.length} esdeveniments i ${this.story.realms.length} regnes.` + (truncated ? ' ⚠ La resposta s\'ha tallat pel límit de llargada: falten els últims esdeveniments (prova amb un tros del text cada vegada).' : '') +
+          status(`✓ ${this.story.events.length} esdeveniments i ${this.story.realms.length} regnes.` + (usedModel !== model ? ` (${esc(model)} ja havia gastat el límit gratuït d'avui: he fet servir ${esc(usedModel)}.)` : '') + (truncated ? ' ⚠ La resposta s\'ha tallat pel límit de llargada: falten els últims esdeveniments (prova amb un tros del text cada vegada).' : '') +
             `<br><button class="btn small" id="ed-review">Revisa els esdeveniments →</button>`);
           pane.querySelector('#ed-review').onclick = () => { this.tab = 'events'; this.render(); };
           this.player.goToEvent(0);

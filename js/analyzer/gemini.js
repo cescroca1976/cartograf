@@ -51,7 +51,8 @@ export async function runGemini(prompt, { key, model = DEFAULT_MODEL, search = f
   if (search) body.tools = [{ google_search: {} }];
   else body.generationConfig.responseMimeType = 'application/json';
 
-  let r = await post(model, body, key, signal);
+  let r = await postWithQuota(model, body, key, signal);
+  model = r.usedModel || model;
   if (r.status === 400 && body.generationConfig.responseMimeType) {
     // alguns models no admeten la sortida JSON forçada: es torna a provar sense
     delete body.generationConfig.responseMimeType;
@@ -84,7 +85,49 @@ export async function runGemini(prompt, { key, model = DEFAULT_MODEL, search = f
     }
   }
   if (!out.trim()) throw new Error(finish === 'SAFETY' ? 'Gemini ha bloquejat la resposta (filtre de seguretat).' : 'Gemini no ha retornat cap text' + (finish ? ` (${finish})` : '') + '.');
-  return { text: out, truncated: finish === 'MAX_TOKENS' };
+  return { text: out, truncated: finish === 'MAX_TOKENS', model };
+}
+
+// ---------- límits del nivell gratuït ----------
+// Els límits van per projecte i per model: peticions per minut (RPM), tokens per minut (TPM) i
+// peticions per dia (RPD, es reinicia a mitjanit de Califòrnia = 9:00 a Catalunya).
+const EXH = 'gemini-exhausted';
+const today = () => new Date(Date.now() - 8 * 3600e3).toISOString().slice(0, 10);   // dia del Pacífic (aprox.)
+function exhausted() { try { const v = JSON.parse(localStorage.getItem(EXH) || '{}'); return v.day === today() ? v.models || [] : []; } catch { return []; } }
+function markExhausted(model) { const m = [...new Set([...exhausted(), model])]; localStorage.setItem(EXH, JSON.stringify({ day: today(), models: m })); }
+const FALLBACK = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'];
+
+/** Llegeix el detall d'un error 429: quin límit (per minut o per dia) i quant cal esperar. */
+async function quotaInfo(r) {
+  let j = null;
+  try { j = await r.clone().json(); } catch { /* res */ }
+  const det = j?.error?.details || [];
+  const ids = det.flatMap(d => (d.violations || []).map(v => v.quotaId || v.quotaMetric || '')).join(' ');
+  const delay = det.map(d => d.retryDelay).find(Boolean);
+  return { daily: /PerDay/i.test(ids), wait: delay ? parseFloat(delay) : 0, ids, msg: j?.error?.message || '' };
+}
+
+/**
+ * Envia la petició; si topa amb el límit per minut espera i ho torna a provar, i si el model
+ * ha gastat el límit del dia prova automàticament un altre model «flash» (cada model té el seu límit).
+ */
+async function postWithQuota(model, body, key, signal) {
+  const tried = new Set();
+  let cur = exhausted().includes(model) ? (FALLBACK.find(m => !exhausted().includes(m)) || model) : model;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    tried.add(cur);
+    const r = await post(cur, body, key, signal);
+    if (r.status === 404 && cur !== model) { cur = FALLBACK.find(m => !tried.has(m) && !exhausted().includes(m)); if (!cur) return r; continue; }
+    if (r.status !== 429) { r.usedModel = cur; return r; }
+    const q = await quotaInfo(r);
+    console.warn('Gemini 429', cur, q);
+    if (!q.daily && q.wait && q.wait <= 70 && attempt < 2) { await new Promise(res => setTimeout(res, (q.wait + 1) * 1000)); continue; }
+    if (q.daily || !q.wait) markExhausted(cur);
+    const next = FALLBACK.find(m => !tried.has(m) && !exhausted().includes(m));
+    if (!next) { r.quota = q; return r; }
+    cur = next;
+  }
+  return post(cur, body, key, signal);
 }
 
 function post(model, body, key, signal) {
@@ -98,7 +141,12 @@ function post(model, body, key, signal) {
 async function errText(r) {
   let msg = 'HTTP ' + r.status;
   try { const j = await r.json(); msg = j.error?.message || msg; } catch { /* res */ }
-  if (r.status === 429) msg = 'Has arribat al límit gratuït de peticions de Gemini (' + msg + '). Espera un minut o prova un model "flash-lite".';
+  if (r.status === 429) {
+    const q = r.quota || {};
+    msg = q.daily
+      ? 'Avui ja has gastat les peticions gratuïtes de Gemini de tots els models «flash» que he provat. El límit gratuït és per dia i per model, no són crèdits, i es reinicia a les 9:00 del matí. (' + msg + ')'
+      : 'Gemini diu que has superat el límit gratuït per minut (massa peticions o un text massa llarg de cop). Espera un minut i torna-hi, o analitza el text per capítols. (' + msg + ')';
+  }
   if (r.status === 400 && /API key/i.test(msg)) msg = 'La clau de Gemini no és vàlida.';
   if (r.status === 403) msg = 'La clau no té permís per a aquest model (' + msg + ').';
   return msg;
