@@ -2,7 +2,7 @@
 // La clau només es desa al navegador de l'usuari (localStorage) i només s'envia a Google.
 // Atenció: al nivell gratuït, Google pot fer servir les dades enviades per millorar els seus productes.
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
-export const DEFAULT_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_MODEL = 'gemini-flash-latest';   // àlies de Google que apunta sempre al «flash» més nou
 
 export const getKey = () => localStorage.getItem('gemini-key') || '';
 export const setKey = k => {
@@ -10,6 +10,12 @@ export const setKey = k => {
   if (k) localStorage.setItem('gemini-key', k.trim()); else localStorage.removeItem('gemini-key');
   // perquè es pugui desar al Google Drive de qui l'ha escrita (js/cloudui.js)
   if (getKey() !== old) window.dispatchEvent(new CustomEvent('cartograf:gemini-key', { detail: getKey() }));
+};
+/** Desa el model triat (i l'envia al Drive, com la clau). */
+export const setModel = m => {
+  if (!m || localStorage.getItem('gemini-model') === m) return;
+  localStorage.setItem('gemini-model', m);
+  window.dispatchEvent(new CustomEvent('cartograf:gemini-model', { detail: m }));
 };
 
 /** Llista els models disponibles per a la clau (només els que generen text). */
@@ -31,7 +37,10 @@ export async function listModels(key) {
   }
   // primer els "flash" estables (més generosos al nivell gratuït)
   const score = m => (/flash/.test(m.id) ? 0 : 1) + (/preview|exp/.test(m.id) ? 0.5 : 0) + (/lite/.test(m.id) ? 0.3 : 0);
-  return out.sort((a, b) => score(a) - score(b) || b.id.localeCompare(a.id));
+  out.sort((a, b) => score(a) - score(b) || b.id.localeCompare(a.id, 'en', { numeric: true }));
+  // es guarda l'ordre per saber quins models provar si un esgota el límit gratuït
+  try { localStorage.setItem('gemini-models', JSON.stringify(out.filter(m => /flash/.test(m.id)).map(m => m.id))); } catch { /* res */ }
+  return out;
 }
 
 /**
@@ -95,7 +104,8 @@ const EXH = 'gemini-exhausted';
 const today = () => new Date(Date.now() - 8 * 3600e3).toISOString().slice(0, 10);   // dia del Pacífic (aprox.)
 function exhausted() { try { const v = JSON.parse(localStorage.getItem(EXH) || '{}'); return v.day === today() ? v.models || [] : []; } catch { return []; } }
 function markExhausted(model) { const m = [...new Set([...exhausted(), model])]; localStorage.setItem(EXH, JSON.stringify({ day: today(), models: m })); }
-const FALLBACK = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'];
+const STATIC = ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+const fallbacks = () => { let l = []; try { l = JSON.parse(localStorage.getItem('gemini-models') || '[]'); } catch { /* res */ } return [...new Set([...l, ...STATIC])]; };
 
 /** Llegeix el detall d'un error 429: quin límit (per minut o per dia) i quant cal esperar. */
 async function quotaInfo(r) {
@@ -113,6 +123,7 @@ async function quotaInfo(r) {
  */
 async function postWithQuota(model, body, key, signal) {
   const tried = new Set();
+  const FALLBACK = fallbacks();
   let cur = exhausted().includes(model) ? (FALLBACK.find(m => !exhausted().includes(m)) || model) : model;
   for (let attempt = 0; attempt < 6; attempt++) {
     tried.add(cur);

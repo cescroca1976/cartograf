@@ -19,6 +19,7 @@ export function initCloud(c) {
   // vídeo gravat: si hi ha sessió de Google, es puja a Drive (i no cal descarregar-lo)
   if (ctx.director) ctx.director.onVideo = (blob, name) => uploadVideo(blob, name);
   // clau de Gemini: es desa al teu Drive i es recupera sola quan inicies sessió en un altre navegador
+  window.addEventListener('cartograf:gemini-model', e => { if (cloud.connected() && e.detail) cloud.saveSettings({ geminiModel: e.detail }).catch(err => console.warn(err)); });
   window.addEventListener('cartograf:gemini-key', e => { if (cloud.connected() && e.detail) cloud.saveSettings({ geminiKey: e.detail }).catch(err => console.warn(err)); });
   if (cloud.connected()) syncSettings();
   window.cartografCloud = { saveCurrent, autoSave, openPanel: () => { panel.hidden = false; render(); } };
@@ -35,6 +36,14 @@ async function syncSettings() {
       const inp = document.querySelector('#ed-gkey'); if (inp) inp.value = data.geminiKey;
       ctx.toast('✓ Clau de Gemini carregada del teu Google Drive.', 5000);
     } else if (local && data.geminiKey !== local) await cloud.saveSettings({ geminiKey: local });
+    // el model que vas triar també es recorda entre ordinadors
+    const lm = localStorage.getItem('gemini-model');
+    if (data.geminiModel && data.geminiModel !== lm) {
+      localStorage.setItem('gemini-model', data.geminiModel);
+      const sel = document.querySelector('#ed-gmodel');
+      if (sel && ![...sel.options].some(o => o.value === data.geminiModel)) sel.add(new Option(data.geminiModel, data.geminiModel));
+      if (sel) sel.value = data.geminiModel;
+    } else if (lm && !data.geminiModel) await cloud.saveSettings({ geminiModel: lm });
   } catch (e) { console.warn('No s\'ha pogut llegir la configuració de Drive', e); }
 }
 async function afterSignIn() { refreshBtn(); await syncSettings(); }

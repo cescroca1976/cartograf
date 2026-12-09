@@ -3,7 +3,7 @@ import { enrichStoryImages, peopleFromEvents } from './analyzer/images.js';
 import { analyzeText } from './analyzer/extract.js';
 import { buildPrompt, parseStoryJSON } from './analyzer/prompt.js';
 import { readTextFile, readDocument } from './analyzer/docfile.js';
-import { runGemini, listModels, getKey, setKey, repairTruncated, DEFAULT_MODEL } from './analyzer/gemini.js';
+import { runGemini, listModels, getKey, setKey, setModel, repairTruncated, DEFAULT_MODEL } from './analyzer/gemini.js';
 import { localLookup } from './analyzer/gazetteer.js';
 import { lookup as wdLookup } from './analyzer/wikidata.js';
 import { seaRoute } from './analyzer/searoute.js';
@@ -200,7 +200,7 @@ export class Editor {
       let maxOut = 65536, ctrl = null;
       keyIn.onchange = () => setKey(keyIn.value);
       box.querySelector('#ed-gshow').onclick = () => { keyIn.type = keyIn.type === 'password' ? 'text' : 'password'; };
-      sel.onchange = () => { localStorage.setItem('gemini-model', sel.value); maxOut = +sel.selectedOptions[0].dataset.max || 65536; };
+      sel.onchange = () => { setModel(sel.value); maxOut = +sel.selectedOptions[0].dataset.max || 65536; };
       box.querySelector('#ed-gsearch').onchange = e => localStorage.setItem('gemini-search', e.target.checked ? '1' : '0');
       const loadModels = async () => {
         const key = keyIn.value.trim(); if (!key) return status('Primer enganxa la clau.');
@@ -216,6 +216,8 @@ export class Editor {
         } catch (e) { status('No he pogut llistar els models: ' + esc(e.message)); }
       };
       box.querySelector('#ed-glist').onclick = loadModels;
+      // sense cap model triat encara: es carrega la llista i es tria el «flash» més nou
+      if (keyIn.value.trim() && !localStorage.getItem('gemini-model')) loadModels();
       const stopBtn = box.querySelector('#ed-gstop');
       stopBtn.onclick = () => ctrl?.abort();
       box.querySelector('#ed-ggo').onclick = async () => {
@@ -223,7 +225,7 @@ export class Editor {
         const key = keyIn.value.trim(); if (!key) return status('Primer enganxa la clau de Gemini.');
         setKey(key);
         const model = sel.value, search = box.querySelector('#ed-gsearch').checked;
-        localStorage.setItem('gemini-model', model);
+        setModel(model);
         ctrl = new AbortController(); stopBtn.hidden = false;
         const t0 = Date.now();
         status(`Enviant el text a ${esc(model)}… (amb textos llargs pot trigar 1-3 minuts)`);
