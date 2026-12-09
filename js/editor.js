@@ -191,7 +191,7 @@ export class Editor {
           <div class="row"><input type="password" id="ed-gkey" value="${esc(getKey())}" placeholder="AIza…" style="flex:1" autocomplete="off">
           <button class="btn small" id="ed-gshow" title="Mostra/amaga">👁</button></div></div>
         <p class="note" style="margin:4px 0">Aconsegueix-la gratis a <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (projecte sense facturació = no es cobra mai).
-          La clau només es guarda en aquest navegador. Al nivell gratuït Google pot utilitzar el text enviat per millorar els seus models.</p>
+          La clau es guarda en aquest navegador i, si has iniciat sessió a <b>☁ Drive</b>, també al teu Google Drive: a qualsevol altre ordinador es carregarà sola quan hi iniciïs sessió. Al nivell gratuït Google pot utilitzar el text enviat per millorar els seus models.</p>
         <div class="row"><label class="row" style="font-size:12px">Model <select id="ed-gmodel"><option>${esc(model0)}</option></select></label>
           <button class="btn small" id="ed-glist">Carrega models</button>
           <label class="row" style="font-size:12px;margin-left:auto" title="Gemini busca a Google les dates i dades que el text no diu"><input type="checkbox" id="ed-gsearch" ${(localStorage.getItem('gemini-search') ?? (docMode() ? '1' : '0')) === '1' ? 'checked' : ''}> Cerca a Google</label></div>

@@ -239,4 +239,22 @@ export async function saveVideo(blob, name, onProgress) {
   return uploadLarge(blob, { name, parents: [vf] }, onProgress);
 }
 
+/** Configuració personal (p. ex. la clau de Gemini) desada a «Cartògraf/configuracio.json» del teu Drive. */
+export async function loadSettings() {
+  const root = await rootFolder();
+  const query = `name='configuracio.json' and '${root}' in parents and trashed=false`;
+  const r = await call(API + '/files?fields=files(id)&q=' + encodeURIComponent(query));
+  const id = (await r.json()).files?.[0]?.id;
+  if (!id) return { id: null, data: {} };
+  try { return { id, data: await (await call(`${API}/files/${id}?alt=media`)).json() }; }
+  catch { return { id, data: {} }; }
+}
+export async function saveSettings(patch) {
+  const { id, data } = await loadSettings();
+  const next = { ...data, ...patch };
+  const blob = new Blob([JSON.stringify(next)], { type: 'application/json' });
+  await upload(blob, { name: 'configuracio.json', mimeType: 'application/json', parents: [await rootFolder()] }, id);
+  return next;
+}
+
 export const folderLink = async () => 'https://drive.google.com/drive/folders/' + await rootFolder();

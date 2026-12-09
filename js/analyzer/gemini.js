@@ -5,7 +5,12 @@ const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 export const DEFAULT_MODEL = 'gemini-2.5-flash';
 
 export const getKey = () => localStorage.getItem('gemini-key') || '';
-export const setKey = k => (k ? localStorage.setItem('gemini-key', k.trim()) : localStorage.removeItem('gemini-key'));
+export const setKey = k => {
+  const old = getKey();
+  if (k) localStorage.setItem('gemini-key', k.trim()); else localStorage.removeItem('gemini-key');
+  // perquè es pugui desar al Google Drive de qui l'ha escrita (js/cloudui.js)
+  if (getKey() !== old) window.dispatchEvent(new CustomEvent('cartograf:gemini-key', { detail: getKey() }));
+};
 
 /** Llista els models disponibles per a la clau (només els que generen text). */
 export async function listModels(key) {

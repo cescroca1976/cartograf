@@ -1,5 +1,6 @@
 // Panell «☁ Drive»: inici de sessió de Google, desar i obrir històries, i pujar els vídeos gravats.
 import * as cloud from './cloud.js';
+import { getKey } from './analyzer/gemini.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 let ctx = null, panel = null, btn = null, currentId = null;
@@ -17,9 +18,26 @@ export function initCloud(c) {
   refreshBtn();
   // vídeo gravat: si hi ha sessió de Google, es puja a Drive (i no cal descarregar-lo)
   if (ctx.director) ctx.director.onVideo = (blob, name) => uploadVideo(blob, name);
+  // clau de Gemini: es desa al teu Drive i es recupera sola quan inicies sessió en un altre navegador
+  window.addEventListener('cartograf:gemini-key', e => { if (cloud.connected() && e.detail) cloud.saveSettings({ geminiKey: e.detail }).catch(err => console.warn(err)); });
+  if (cloud.connected()) syncSettings();
   window.cartografCloud = { saveCurrent, autoSave, openPanel: () => { panel.hidden = false; render(); } };
   return { openFromDrive, autoSave, saveCurrent };
 }
+
+/** Després d'iniciar sessió: si aquest navegador no té la clau de Gemini, l'agafa del Drive; si en té i el Drive no, la hi desa. */
+async function syncSettings() {
+  try {
+    const { data } = await cloud.loadSettings();
+    const local = getKey();
+    if (!local && data.geminiKey) {
+      localStorage.setItem('gemini-key', data.geminiKey);
+      const inp = document.querySelector('#ed-gkey'); if (inp) inp.value = data.geminiKey;
+      ctx.toast('✓ Clau de Gemini carregada del teu Google Drive.', 5000);
+    } else if (local && data.geminiKey !== local) await cloud.saveSettings({ geminiKey: local });
+  } catch (e) { console.warn('No s\'ha pogut llegir la configuració de Drive', e); }
+}
+async function afterSignIn() { refreshBtn(); await syncSettings(); }
 
 function refreshBtn() {
   btn.innerHTML = cloud.connected() ? '☁ Drive <span class="drive-dot on"></span>' : '☁ Drive';
@@ -55,8 +73,8 @@ function render() {
     <p class="hint">Cada persona entra amb el seu compte de Google i desa al seu Drive. <a href="privacitat.html" target="_blank">Privacitat</a> · <a href="sobre.html" target="_blank">Sobre Cartògraf</a></p>`;
   const st = t => { const el = panel.querySelector('#drive-status'); if (el) el.innerHTML = t; };
   const act = (a, fn) => { const b = panel.querySelector(`[data-a=${a}]`); if (b) b.onclick = async () => { try { await fn(); } catch (e) { st('⚠ ' + esc(e.message)); } }; };
-  act('in', async () => { st('Obrint Google…'); await cloud.signIn(); refreshBtn(); render(); });
-  act('switch', async () => { st('Tria el compte…'); cloud.signOut(); await cloud.signIn({ choose: true }); refreshBtn(); render(); });
+  act('in', async () => { st('Obrint Google…'); await cloud.signIn(); await afterSignIn(); render(); });
+  act('switch', async () => { st('Tria el compte…'); cloud.signOut(); await cloud.signIn({ choose: true }); await afterSignIn(); render(); });
   act('out', async () => { cloud.signOut(); refreshBtn(); render(); });
   act('save', async () => { await saveCurrent(st); });
   act('folder', async () => { window.open(await cloud.folderLink(), '_blank', 'noopener'); });
@@ -77,7 +95,7 @@ function render() {
 async function saveCurrent(st = m => ctx.toast(m.replace(/<[^>]+>/g, ''))) {
   const story = ctx.getStory();
   if (!story) throw new Error('No hi ha cap història oberta.');
-  if (!cloud.connected()) { await cloud.signIn(); refreshBtn(); }
+  if (!cloud.connected()) { await cloud.signIn(); await afterSignIn(); }
   st('Desant a Drive…');
   const f = await cloud.saveStory(story, { id: currentId, onProgress: t => st(esc(t)) });
   currentId = f.id;
@@ -111,7 +129,7 @@ async function uploadVideo(blob, name) {
 export async function openFromDrive(id, edited = null) {
   currentId = id;
   const go = async () => {
-    if (!cloud.connected()) await cloud.signIn();
+    if (!cloud.connected()) { await cloud.signIn(); syncSettings(); }
     refreshBtn();
     const onProgress = t => ctx.toast(t, 4000);
     // si hi ha edicions fetes en aquest navegador, s'obren aquestes (amb les imatges de Drive)
