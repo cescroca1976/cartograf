@@ -61,6 +61,16 @@ export async function runGemini(prompt, { key, model = DEFAULT_MODEL, search = f
   else body.generationConfig.responseMimeType = 'application/json';
 
   let r = await postWithQuota(model, body, key, signal);
+  let noSearch = false;
+  if (r.status === 429 && body.tools) {
+    // la «Cerca a Google» té una quota pròpia (al nivell gratuït pot ser molt petita o zero):
+    // es torna a provar sense cerca, i Gemini fa servir el que ja sap
+    console.warn('Gemini: quota de la Cerca a Google esgotada; es prova sense cerca');
+    delete body.tools;
+    body.generationConfig.responseMimeType = 'application/json';
+    r = await postWithQuota(model, body, key, signal);
+    noSearch = r.ok;
+  }
   model = r.usedModel || model;
   if (r.status === 400 && body.generationConfig.responseMimeType) {
     // alguns models no admeten la sortida JSON forçada: es torna a provar sense
@@ -94,7 +104,7 @@ export async function runGemini(prompt, { key, model = DEFAULT_MODEL, search = f
     }
   }
   if (!out.trim()) throw new Error(finish === 'SAFETY' ? 'Gemini ha bloquejat la resposta (filtre de seguretat).' : 'Gemini no ha retornat cap text' + (finish ? ` (${finish})` : '') + '.');
-  return { text: out, truncated: finish === 'MAX_TOKENS', model };
+  return { text: out, truncated: finish === 'MAX_TOKENS', model, noSearch };
 }
 
 // ---------- límits del nivell gratuït ----------
@@ -141,7 +151,8 @@ async function postWithQuota(model, body, key, signal) {
     r.quota = q;
     if (!first) { first = r; r.usedModel = cur; }
     if (q.gone) markRetired(cur);
-    else if (!q.daily && attempt < 2) { await new Promise(res => setTimeout(res, (Math.min(q.wait || 30, 70) + 1) * 1000)); tried.delete(cur); continue; }
+    else if (!q.daily && q.wait && attempt < 2) { await new Promise(res => setTimeout(res, (Math.min(q.wait, 70) + 1) * 1000)); tried.delete(cur); continue; }
+    else if (!q.daily && !q.wait) return first;   // sense temps d'espera: és una quota fixa, no val la pena insistir
     else if (q.daily) markExhausted(cur);
     cur = fallbacks().find(m => !tried.has(m) && usable(m));
   }
@@ -163,7 +174,9 @@ async function errText(r) {
     const q = r.quota || {};
     msg = q.daily
       ? 'Avui ja has gastat les peticions gratuïtes de Gemini de tots els models «flash» que he provat. El límit gratuït és per dia i per model, no són crèdits, i es reinicia a les 9:00 del matí. (' + msg + ')'
-      : 'Gemini diu que has superat el límit gratuït per minut (massa peticions o un text massa llarg de cop). Espera un minut i torna-hi, o analitza el text per capítols. (' + msg + ')';
+      : q.wait
+        ? 'Gemini diu que has superat el límit gratuït per minut (massa peticions o un text massa llarg de cop). Espera un minut i torna-hi, o analitza el text per capítols. (' + msg + ')'
+        : 'Google diu que el projecte d\'aquesta clau no té quota per a aquest model ara mateix (ni amb cerca ni sense). Prova un altre model a «Carrega models» o espera uns minuts. (' + msg + ')';
   }
   if (r.status === 400 && /API key/i.test(msg)) msg = 'La clau de Gemini no és vàlida.';
   if (r.status === 403) msg = 'La clau no té permís per a aquest model (' + msg + ').';
