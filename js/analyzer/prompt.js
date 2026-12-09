@@ -7,7 +7,52 @@ import { splitSentences } from './extract.js';
 
 const LANG_NAMES = { ca: 'Catalan', es: 'Spanish', en: 'English', fr: 'French', it: 'Italian', pt: 'Portuguese', de: 'German' };
 
-export function buildPrompt(text, lang = 'ca', { blocks = null } = {}) {
+/** Escenes mínimes: 5 per minut de narració (la veu llegeix unes 150 paraules per minut). */
+export const WORDS_PER_MIN = 150, EVENTS_PER_MIN = 5;
+export const wordCount = t => (String(t).match(/\S+/g) || []).length;
+export const eventsTarget = words => Math.max(5, Math.ceil(words / WORDS_PER_MIN * EVENTS_PER_MIN));
+
+/**
+ * Divideix un text llarg en parts de com a molt ~maxWords paraules (per paràgrafs), perquè cada
+ * resposta de Gemini hi càpiga sencera i no se superi el límit de tokens per minut.
+ * Amb `blocks` (mode documental) cada part porta els paràgrafs amb el seu número global.
+ */
+export function planParts(text, blocks = null, maxWords = 1800) {
+  const items = blocks ? blocks.map((b, i) => ({ i, text: b.text })) : text.split(/\n+/).map(t => t.trim()).filter(Boolean).map((t, i) => ({ i, text: t }));
+  const parts = [];
+  let cur = [], w = 0;
+  for (const it of items) {
+    const n = wordCount(it.text);
+    if (cur.length && w + n > maxWords) { parts.push(cur); cur = []; w = 0; }
+    cur.push(it); w += n;
+  }
+  if (cur.length) parts.push(cur);
+  return parts.map(p => ({ items: p, words: p.reduce((a, it) => a + wordCount(it.text), 0), text: p.map(it => it.text).join('\n') }));
+}
+
+/** Ajunta les històries de cada part en una de sola (regnes i personatges sense repetir). */
+export function mergeStories(list) {
+  const out = { ...list[0], realms: [], people: [], events: [] };
+  const R = new Map(), P = new Map();
+  for (const s of list) {
+    for (const r of s.realms || []) if (r?.id && !R.has(r.id)) R.set(r.id, r);
+    for (const p of s.people || []) {
+      if (!p?.id) continue;
+      const o = P.get(p.id);
+      if (!o) P.set(p.id, { ...p, homes: [...(p.homes || [])] });
+      else { o.homes.push(...(p.homes || [])); o.aliases = [...new Set([...(o.aliases || []), ...(p.aliases || [])])]; }
+    }
+    out.events.push(...(s.events || []));
+    for (const [k, v] of Object.entries(s.initial || {})) if (!(out.initial ||= {})[k]) out.initial[k] = v;
+  }
+  out.realms = [...R.values()]; out.people = [...P.values()];
+  return out;
+}
+
+export function buildPrompt(text, lang = 'ca', { blocks = null, minEvents = null, part = null, known = null } = {}) {
+  const words = wordCount(blocks ? blocks.map(b => b.text).join(' ') : text);
+  minEvents ||= eventsTarget(words);
+  const mins = Math.max(1, Math.round(words / WORDS_PER_MIN));
   // països probables segons els noms de lloc que el nomenclàtor local reconeix
   const countries = new Map();
   const names = text.match(/\p{Lu}[\p{L}·'-]+(?:\s+(?:de|d'|del|of)?\s*\p{Lu}[\p{L}·'-]+)*/gu) || [];
@@ -27,7 +72,8 @@ export function buildPrompt(text, lang = 'ca', { blocks = null } = {}) {
   return `You are a historian and cartographer. Turn the historical text below into a JSON "story" for an animated map tool.
 
 RULES
-- Extract as many significant events as can be shown on a map (battles, conquests, treaties, migrations, expeditions, foundations, border changes). Keep chronological order.
+- Create AT LEAST ${minEvents} events. The narration of this text lasts about ${mins} minute(s) and the film needs at least ${EVENTS_PER_MIN} map scenes per minute (one every ~${Math.round(WORDS_PER_MIN / EVENTS_PER_MIN)} words). Split long episodes into several events: each step of a campaign, each place mentioned, each person introduced, each date. Keep chronological order (except in documentary mode, see below).
+- EVERY event must be shown on the map: at least one entry in "places" with real coordinates, plus a "camera" framing it. If the text gives no place, use the place where it happened according to history (or the seat of the realm/person involved).
 - Every event needs a year (negative for BC). If the text does not give a date, use your historical knowledge to supply the most accurate one and set "dateSource": "estimated" (use "text" when the text states it).
 - Places: real coordinates [longitude, latitude] with 3 decimals. Use the place names as they appear in the text.
 - AMBIGUOUS NAMES: many names exist in several countries (Granada, Córdoba, León, Valencia, Mérida, Toledo, Santiago, Cartagena, Barcelona…). Always choose the location consistent with the historical context and region of the text (e.g. a medieval European text means Granada in Spain, never Nicaragua). Never place an event on a continent the text is not talking about.
@@ -44,11 +90,13 @@ RULES
 - Write "title" (short), "text" (2-3 sentences) and optional "narration" (what a narrator would say) in ${LANG_NAMES[lang] || 'Catalan'}.
 - Realms: one entry per state/people/faction that holds territory or moves, with a distinctive, harmonious hex color.
 - "sprite": the animated figure that shows WHAT HAPPENS in the event, one of: battle, siege, naval, conquest, foundation, crown (coronation, accession, dynasty, ruler), treaty (pact, alliance, sale, charter), religion (council, baptism, church, monastery), migration (exile, diaspora, flight), trade, death (death, murder, burial), marriage, culture (book, manuscript, art, mosaic), embassy, revolt, monument (temple, palace, sanctuary).
-- "visuals": 2-4 image searches that give a representative picture of the event, its main person, the place/landscape and the building or object involved. Each is {"q": "<exact Wikipedia article title or Wikimedia Commons search>", "type": "personatge|lloc|edifici|objecte|obra|esdeveniment"}. Prefer famous artworks, portraits, manuscripts, coins, monuments and photos of the actual site (e.g. {"q": "Battle of the Catalaunian Plains", "type": "esdeveniment"}, {"q": "Attila", "type": "personatge"}, {"q": "Aquileia Basilica", "type": "edifici"}).
+- "keyword": the KEY ELEMENT of the event, the one thing that best represents it: usually its main person, a temple or building, an object, or a place/landscape. Format {"q": "<exact English Wikipedia article title>", "type": "personatge|edifici|objecte|lloc|obra|esdeveniment"}. Its image will be the plate shown on screen during this event, so choose the most specific and recognisable element (e.g. for a coronation, the king; for a council, the church where it met; for a treaty, the city or the document).
+- "visuals": the FIRST visual repeats "keyword"; then 1-2 more image searches that give a representative picture of the event, its main person, the place/landscape and the building or object involved. Each is {"q": "<exact Wikipedia article title or Wikimedia Commons search>", "type": "personatge|lloc|edifici|objecte|obra|esdeveniment"}. Prefer famous artworks, portraits, manuscripts, coins, monuments and photos of the actual site (e.g. {"q": "Battle of the Catalaunian Plains", "type": "esdeveniment"}, {"q": "Attila", "type": "personatge"}, {"q": "Aquileia Basilica", "type": "edifici"}).
 - For places/landscapes ("lloc"), the image must be a painting or engraving that depicts that place in that era, or its most important temple/church/mosque of the time (e.g. {"q": "Temple of Jerusalem painting", "type": "lloc"}), never a modern photo of a city.
 - "people": EVERY historical person named in the text (rulers, generals, saints, authors, popes, explorers…; not modern scholars). Each: {"id": "attila", "name": "<name as written in the text>", "aliases": ["<other spellings used in the text>"], "wiki": "<exact English Wikipedia title>", "role": "<short role, output language>", "homes": [{"from": year, "to": year, "place": "<place name, output language>", "coord": [lon, lat]}]} where homes say where the person lived or was in each period (court, capital, see, battlefield the year of a battle). If a name is ambiguous across centuries (e.g. "Al-Mansur"), add "match": [fromYear, toYear].
 - Place names in "places", "homes" and labels must be written in the output language (e.g. Catalan: Còrdova, Aquisgrà, Constantinoble, Tolosa).
-- Output ONLY the JSON, no comments, no markdown. If the text is very long, prioritise the 40-70 most significant events so the JSON stays complete.
+- Keep each event compact so the whole JSON fits: "text" at most 20 words, at most 3 visuals, arrows only for real movements, "people" homes only for the periods that matter.
+- Output ONLY the JSON, no comments, no markdown.
 
 JSON FORMAT
 {
@@ -59,6 +107,7 @@ JSON FORMAT
   "people": [{"id": "hannibal", "name": "Hannibal", "aliases": [], "wiki": "Hannibal", "role": "...", "homes": [{"from": -221, "to": -219, "place": "Carthago Nova", "coord": [-0.986, 37.600]}]}],
   "events": [
     {"year": -218, "date": "Spring 218 BC", "title": "...", "text": "...", "narration": "...", "dateSource": "text", "sprite": "conquest",
+     "keyword": {"q": "Hannibal", "type": "personatge"},
      "visuals": [{"q": "Hannibal", "type": "personatge"}, {"q": "Hannibal crossing the Alps", "type": "esdeveniment"}],
      "places": [{"name": "Carthago Nova", "coord": [-0.986, 37.600]}],
      "arrows": [{"kind": "army|fleet|migration|trade", "realm": "carthage", "label": "Hannibal", "path": [[-0.986, 37.6], [2.0, 42.4], [6.9, 45.2]]}],
@@ -69,22 +118,31 @@ JSON FORMAT
 REGIONS CATALOG (for "r:" selectors)
 ${catalog || '- (use "p:lon,lat" or "c:ISO3")'}
 
-${blocks ? DOC_RULES : ''}
+${blocks ? DOC_RULES : ''}${part ? partRules(part, known) : ''}
 TEXT
 """
-${blocks ? blocks.map((b, i) => `[${i}] ${b.text}`).join('\n') : text.trim()}
+${blocks ? blocks.map((b, i) => `[${b.i ?? i}] ${b.text}`).join('\n') : text.trim()}
 """`;
 }
 
 const DOC_RULES = `DOCUMENTARY MODE (very important)
 - The whole document will be read aloud paragraph by paragraph (each paragraph is numbered [n] below) and the map must accompany the narration from the first paragraph to the last, like a documentary film edit.
 - Every event MUST have "block": the number n of the paragraph where the narration starts talking about it. List events in block order (narration order), NOT chronological order. Several events may share a block.
-- Cover the whole document: create a new event every time the narration moves to another place, period, person or episode, typically one event every 1-2 paragraphs. Paragraphs of pure reasoning keep the previous map, or get an event that frames the place they discuss.
+- Cover the whole document: create a new event every time the narration moves to another place, period, person or episode, and at least ${EVENTS_PER_MIN} events per minute of narration (one every ~${Math.round(WORDS_PER_MIN / EVENTS_PER_MIN)} words): a long paragraph usually needs several events. Paragraphs of pure reasoning get an event that frames the place, realm or person they discuss.
 - Because the narrator reads the paragraph, "text" must be ONE short sentence and "narration" must be omitted.
 - "cue": copy EXACTLY (3-8 words, verbatim from the paragraph) the words where the narrator starts describing the movement or change of the event; arrows and border changes will appear at that exact moment of the voice. Put it only on events with arrows or territory.
 - If the text does not make clear the exact date, the precise location, or who a person is, look it up (use Google Search if available, otherwise your knowledge) and set "dateSource": "web" or "estimated".
 - Territory changes apply cumulatively in narration order, so when the narration jumps back in time, only add the borders that are relevant at that moment and never contradict later events.
 `;
+
+function partRules(part, known) {
+  const r = known?.realms?.length ? `\n- Reuse these realm ids (and colors) when the same realm appears: ${known.realms.map(x => `${x.id}=${x.name}`).join(', ')}.` : '';
+  const p = known?.people?.length ? `\n- Reuse these person ids when the same person appears: ${known.people.map(x => x.id).join(', ')}.` : '';
+  return `
+LONG TEXT IN PARTS
+- This is PART ${part.k} of ${part.K} of a longer text. Create events ONLY for the text below (keep the paragraph numbers as given). ${part.k > 1 ? 'Title, subtitle and "initial" were already set in part 1: you may leave them empty.' : ''}${r}${p}
+`;
+}
 
 /** Interpreta la resposta enganxada (pot venir amb ```json … ```). */
 export function parseStoryJSON(raw) {

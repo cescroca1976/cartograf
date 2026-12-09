@@ -1,7 +1,7 @@
 // Desat al núvol: Google Drive del compte que triïs, amb inici de sessió de Google al navegador.
 // Gratuït: fa servir l'API de Google Drive amb el permís «drive.file», que només deixa veure
 // i tocar els fitxers que crea aquesta mateixa web (no la resta del teu Drive).
-import { GOOGLE_CLIENT_ID } from './config.js';
+import { GOOGLE_CLIENT_ID, GOOGLE_API_KEY } from './config.js';
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const API = 'https://www.googleapis.com/drive/v3';
@@ -255,6 +255,64 @@ export async function saveSettings(patch) {
   const blob = new Blob([JSON.stringify(next)], { type: 'application/json' });
   await upload(blob, { name: 'configuracio.json', mimeType: 'application/json', parents: [await rootFolder()] }, id);
   return next;
+}
+
+// ---------- triar fitxers del teu Drive (selector de Google) ----------
+// Amb el permís «drive.file», la web només pot obrir els fitxers que tu tries en aquest selector.
+let pickerReady = null;
+function loadPicker() {
+  pickerReady ||= new Promise((res, rej) => {
+    const go = () => window.gapi.load('picker', { callback: res, onerror: () => rej(new Error('No s\'ha pogut carregar el selector de Google Drive.')) });
+    if (window.gapi) return go();
+    const s = document.createElement('script');
+    s.src = 'https://apis.google.com/js/api.js'; s.async = true;
+    s.onload = go; s.onerror = () => { pickerReady = null; rej(new Error('No s\'ha pogut carregar el selector de Google Drive.')); };
+    document.head.appendChild(s);
+  });
+  return pickerReady;
+}
+
+/**
+ * Obre el selector de Google Drive i retorna els fitxers triats com a File (com si venissin de l'ordinador).
+ * kind: 'doc' (Word, OpenDocument, text, Google Docs) o 'image'.
+ */
+export async function pickFiles({ kind = 'doc', multiple = false, onProgress = () => {} } = {}) {
+  await ensureToken();
+  await loadPicker();
+  const P = google.picker;
+  const view = new P.DocsView(P.ViewId.DOCS).setIncludeFolders(true).setSelectFolderEnabled(false);
+  view.setMimeTypes(kind === 'image'
+    ? 'image/jpeg,image/png,image/webp,image/gif'
+    : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.oasis.opendocument.text,text/plain,text/markdown,application/vnd.google-apps.document');
+  const picked = await new Promise((res, rej) => {
+    const b = new P.PickerBuilder()
+      .addView(view)
+      .setOAuthToken(token)
+      .setAppId(clientId().split('-')[0])
+      .setLocale('ca')
+      .setTitle(kind === 'image' ? 'Tria imatges del teu Drive' : 'Tria un document del teu Drive')
+      .setCallback(d => {
+        if (d[P.Response.ACTION] === P.Action.PICKED) res(d[P.Response.DOCUMENTS] || []);
+        else if (d[P.Response.ACTION] === P.Action.CANCEL) res([]);
+      });
+    const devKey = (localStorage.getItem('gd-api-key') || GOOGLE_API_KEY || '').trim();
+    if (devKey) b.setDeveloperKey(devKey);
+    if (multiple) b.enableFeature(P.Feature.MULTISELECT_ENABLED);
+    try { b.build().setVisible(true); } catch (e) { rej(e); }
+  });
+  const out = [];
+  for (const d of picked) {
+    onProgress(`Baixant «${d.name}» del Drive…`);
+    const gdoc = d.mimeType === 'application/vnd.google-apps.document';
+    // els Google Docs s'exporten a Word perquè es llegeixin igual (amb imatges)
+    const url = gdoc ? `${API}/files/${d.id}/export?mimeType=${encodeURIComponent('application/vnd.openxmlformats-officedocument.wordprocessingml.document')}` : `${API}/files/${d.id}?alt=media`;
+    const blob = await (await call(url)).blob();
+    const name = gdoc ? d.name + '.docx' : d.name;
+    const f = new File([blob], name, { type: blob.type || d.mimeType });
+    f.driveId = d.id;
+    out.push(f);
+  }
+  return out;
 }
 
 export const folderLink = async () => 'https://drive.google.com/drive/folders/' + await rootFolder();

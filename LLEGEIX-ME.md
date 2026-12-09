@@ -17,6 +17,7 @@ Prem **☁ Drive** (a dalt a la dreta) i **Inicia sessió amb Google**. Per defe
 - Els **vídeos gravats** es pugen a `Cartògraf/Vídeos` (es pot desactivar a Configuració). Sense sessió, es descarreguen com abans.
 - «⟳ Genera vídeo» desa la història a Drive en lloc de descarregar el .json, si hi has iniciat sessió.
 - La web només demana el permís `drive.file`: només veu els fitxers que ha creat ella, no la resta del teu Drive. És gratuït (no cal facturació a Google Cloud).
+- **Des de Google Drive**: a l'editor («☁ Des de Google Drive…») pots obrir un Word, un Google Docs o un text del teu Drive, i al canvi d'imatge («☁ Del meu Drive») una foto. Cal la clau de navegador de Google (API Picker) a `js/config.js` (GOOGLE_API_KEY) o a ☁ Drive → Configuració.
 - L'identificador de client de Google va a `js/config.js` (no és secret). També es pot enganxar a ☁ Drive → Configuració. La clau de Gemini **mai** es desa al codi: només al navegador de qui la fa servir.
 
 ## Com arrencar-lo a l'ordinador (opcional)

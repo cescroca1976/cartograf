@@ -117,11 +117,14 @@ export async function isModern(file, signal) { return (await fileInfo(file, sign
 
 /** Consultes d'imatge d'un esdeveniment. */
 export function visualQueries(ev) {
-  if (Array.isArray(ev.visuals) && ev.visuals.length) return ev.visuals.map(v => (typeof v === 'string' ? { q: v } : v)).filter(v => v?.q);
-  const qs = [{ q: ev.title, type: 'esdeveniment' }];
+  // 1) la paraula clau de l'escena (personatge, temple, objecte o paratge); 2) les altres cerques; 3) títol i lloc
+  const norm = v => (typeof v === 'string' ? { q: v } : v);
+  const qs = [ev.keyword, ...(Array.isArray(ev.visuals) ? ev.visuals : [])].map(norm).filter(v => v?.q);
+  qs.push({ q: ev.title, type: 'esdeveniment' });
   const pl = ev.places?.find(p => p.name);
   if (pl) qs.push({ q: pl.name, type: 'lloc' });
-  return qs;
+  const seen = new Set();
+  return qs.filter(v => !seen.has(v.q.toLowerCase()) && seen.add(v.q.toLowerCase()));
 }
 
 /**

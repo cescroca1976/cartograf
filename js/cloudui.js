@@ -22,7 +22,7 @@ export function initCloud(c) {
   window.addEventListener('cartograf:gemini-model', e => { if (cloud.connected() && e.detail) cloud.saveSettings({ geminiModel: e.detail }).catch(err => console.warn(err)); });
   window.addEventListener('cartograf:gemini-key', e => { if (cloud.connected() && e.detail) cloud.saveSettings({ geminiKey: e.detail }).catch(err => console.warn(err)); });
   if (cloud.connected()) syncSettings();
-  window.cartografCloud = { saveCurrent, autoSave, openPanel: () => { panel.hidden = false; render(); } };
+  window.cartografCloud = { saveCurrent, autoSave, pickFiles: o => cloud.pickFiles(o).finally(refreshBtn), openPanel: () => { panel.hidden = false; render(); } };
   return { openFromDrive, autoSave, saveCurrent };
 }
 
@@ -33,7 +33,7 @@ async function syncSettings() {
     const local = getKey();
     if (!local && data.geminiKey) {
       localStorage.setItem('gemini-key', data.geminiKey);
-      const inp = document.querySelector('#ed-gkey'); if (inp) inp.value = data.geminiKey;
+      if (document.querySelector('#ed-gkeynew')) window.app?.editor?.renderPane?.();   // l'editor passa a «clau desada»
       ctx.toast('✓ Clau de Gemini carregada del teu Google Drive.', 5000);
     } else if (local && data.geminiKey !== local) await cloud.saveSettings({ geminiKey: local });
     // el model que vas triar també es recorda entre ordinadors
@@ -77,6 +77,8 @@ function render() {
         <input type="email" id="gd-acc" placeholder="buit = el compte obert al navegador" value="${esc(cloud.account())}"></label>
       <label>Identificador de client de Google
         <input type="text" id="gd-cid" placeholder="…apps.googleusercontent.com" value="${esc(cid)}"></label>
+      <label>Clau de navegador per triar fitxers del Drive (opcional)
+        <input type="text" id="gd-apikey" placeholder="AIza…" value="${esc(localStorage.getItem('gd-api-key') || '')}"></label>
       <label class="row"><input type="checkbox" id="gd-vid" ${localStorage.getItem('gd-video') !== '0' ? 'checked' : ''}> Puja els vídeos gravats a Drive</label>
     </details>
     <p class="hint">Cada persona entra amb el seu compte de Google i desa al seu Drive. <a href="privacitat.html" target="_blank">Privacitat</a> · <a href="sobre.html" target="_blank">Sobre Cartògraf</a></p>`;
@@ -97,6 +99,7 @@ function render() {
   });
   panel.querySelector('#gd-acc').onchange = e => { cloud.setAccount(e.target.value); render(); };
   panel.querySelector('#gd-cid').onchange = e => { localStorage.setItem('gd-client-id', e.target.value.trim()); cloud.signOut(); refreshBtn(); render(); };
+  panel.querySelector('#gd-apikey').onchange = e => { const v = e.target.value.trim(); v ? localStorage.setItem('gd-api-key', v) : localStorage.removeItem('gd-api-key'); };
   panel.querySelector('#gd-vid').onchange = e => localStorage.setItem('gd-video', e.target.checked ? '1' : '0');
 }
 

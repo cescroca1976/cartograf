@@ -1,7 +1,7 @@
 // Editor: crear una història a partir d'un text i revisar-ne els esdeveniments.
 import { enrichStoryImages, peopleFromEvents } from './analyzer/images.js';
 import { analyzeText } from './analyzer/extract.js';
-import { buildPrompt, parseStoryJSON } from './analyzer/prompt.js';
+import { buildPrompt, parseStoryJSON, planParts, mergeStories, wordCount, eventsTarget } from './analyzer/prompt.js';
 import { readTextFile, readDocument } from './analyzer/docfile.js';
 import { runGemini, listModels, getKey, setKey, setModel, repairTruncated, DEFAULT_MODEL } from './analyzer/gemini.js';
 import { localLookup } from './analyzer/gazetteer.js';
@@ -97,6 +97,7 @@ export class Editor {
       <div class="field">Text històric<textarea id="ed-text" placeholder="Enganxa aquí el text, o arrossega-hi un document Word…">${esc(saved)}</textarea></div>
       <div class="row"><button class="btn small" id="ed-file" title="Word (.docx), OpenDocument (.odt) o text (.txt)">📄 Puja un Word…</button>
         <input type="file" id="ed-file-in" accept=".docx,.odt,.txt,.md" hidden>
+        <button class="btn small" id="ed-drive" title="Tria un Word, un Google Docs o un text del teu Google Drive">☁ Des de Google Drive…</button>
         <button class="btn small" id="ed-sample">Posa un text d'exemple</button>
         <label class="row" style="margin-left:auto;font-size:12px">Idioma
           <select id="ed-lang">${['ca', 'es', 'en', 'fr', 'it', 'pt'].map(l => `<option ${l === lang ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
@@ -138,6 +139,14 @@ export class Editor {
       } catch (e) { st.textContent = 'No he pogut llegir el fitxer: ' + e.message; }
     };
     pane.querySelector('#ed-file').onclick = () => fileIn.click();
+    pane.querySelector('#ed-drive').onclick = async () => {
+      const st = pane.querySelector('#ed-status');
+      if (!window.cartografCloud) return (st.textContent = 'Google Drive no està disponible.');
+      try {
+        const [f] = await window.cartografCloud.pickFiles({ kind: 'doc', onProgress: t => { st.textContent = t; } });
+        if (f) loadFile(f); else st.textContent = '';
+      } catch (e) { st.textContent = 'No s\'ha pogut obrir des de Drive: ' + (e.message || e); }
+    };
     fileIn.onchange = () => { if (fileIn.files[0]) loadFile(fileIn.files[0]); fileIn.value = ''; };
     ta.addEventListener('dragover', e => { e.preventDefault(); ta.classList.add('drop'); });
     ta.addEventListener('dragleave', () => ta.classList.remove('drop'));
@@ -160,9 +169,11 @@ export class Editor {
     const promptFor = () => docMode() ? buildPrompt(text(), lang(), { blocks: this.docFor(text()).blocks }) : buildPrompt(text(), lang());
     const finish = async story => {
       story = docMode() ? this.anchorEvents(story, this.docFor(text())) : story;
+      placeEveryEvent(story);   // cada escena ha de sortir al mapa
+      if (story.doc) docPlates(story);   // la làmina del mateix document, si n'hi ha una en aquell tros
       peopleFromEvents(story);   // si la IA no ha fet la llista de personatges, se'n fa una amb les escenes
       if (pane.querySelector('#ed-imgs')?.checked && story?.events?.length) {
-        try { const r = await enrichStoryImages(story, { onProgress: t => status(esc(t) + '…') }); status(`✓ ${r.found} imatges trobades a Wikimedia.`); }
+        try { const r = await enrichStoryImages(story, { perEvent: 1, onProgress: t => status(esc(t) + '…') }); status(`✓ ${r.found} imatges trobades a Wikimedia.`); }
         catch (e) { console.warn(e); }
       }
       return story;
@@ -187,9 +198,12 @@ export class Editor {
       };
     } else if (m === 'gemini') {
       const model0 = localStorage.getItem('gemini-model') || DEFAULT_MODEL;
-      box.innerHTML = `<div class="field">Clau de Gemini (API key)
-          <div class="row"><input type="password" id="ed-gkey" value="${esc(getKey())}" placeholder="AIza…" style="flex:1" autocomplete="off">
-          <button class="btn small" id="ed-gshow" title="Mostra/amaga">👁</button></div></div>
+      const hasKey = !!getKey();
+      box.innerHTML = `<div class="field">Clau de Gemini
+          <div class="row" id="ed-gkeyset" ${hasKey ? '' : 'hidden'}><span class="note" style="margin:0;flex:1">✓ Es fa servir la teva clau desada (no es mostra).</span>
+            <button class="btn small" id="ed-gchange" title="Escriu una clau nova">Canvia la clau</button></div>
+          <div class="row" id="ed-gkeynew" ${hasKey ? 'hidden' : ''}><input type="password" id="ed-gkey" value="" placeholder="Enganxa aquí la clau" style="flex:1" autocomplete="off"></div>
+          ${hasKey ? '' : `<small class="note" style="margin:2px 0 0">Si ja l'havies desada, inicia sessió a <b>☁ Drive</b> i es carregarà sola.</small>`}</div>
         <p class="note" style="margin:4px 0">Aconsegueix-la gratis a <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (projecte sense facturació = no es cobra mai).
           La clau es guarda en aquest navegador i, si has iniciat sessió a <b>☁ Drive</b>, també al teu Google Drive: a qualsevol altre ordinador es carregarà sola quan hi iniciïs sessió. Al nivell gratuït Google pot utilitzar el text enviat per millorar els seus models.</p>
         <div class="row"><label class="row" style="font-size:12px">Model <select id="ed-gmodel"><option>${esc(model0)}</option></select></label>
@@ -198,13 +212,15 @@ export class Editor {
         <div class="row" style="margin-top:8px"><button class="btn small" id="ed-gstop" hidden>Atura</button><button class="btn primary" id="ed-ggo" style="margin-left:auto">Analitza amb Gemini</button></div>`;
       const keyIn = box.querySelector('#ed-gkey'), sel = box.querySelector('#ed-gmodel');
       let maxOut = 65536, ctrl = null;
-      keyIn.onchange = () => setKey(keyIn.value);
-      box.querySelector('#ed-gshow').onclick = () => { keyIn.type = keyIn.type === 'password' ? 'text' : 'password'; };
+      // la clau no es mostra mai: el camp només serveix per escriure'n una de nova
+      const curKey = () => keyIn.value.trim() || getKey();
+      keyIn.onchange = () => { if (keyIn.value.trim()) { setKey(keyIn.value); keyIn.value = ''; this.methodUI(pane); } };
+      box.querySelector('#ed-gchange').onclick = () => { box.querySelector('#ed-gkeyset').hidden = true; box.querySelector('#ed-gkeynew').hidden = false; keyIn.focus(); };
       sel.onchange = () => { setModel(sel.value); maxOut = +sel.selectedOptions[0].dataset.max || 65536; };
       box.querySelector('#ed-gsearch').onchange = e => localStorage.setItem('gemini-search', e.target.checked ? '1' : '0');
       const loadModels = async () => {
-        const key = keyIn.value.trim(); if (!key) return status('Primer enganxa la clau.');
-        setKey(key);
+        const key = curKey(); if (!key) return status('Primer enganxa la clau.');
+        if (keyIn.value.trim()) setKey(key);
         try {
           const ms = await listModels(key);
           if (!ms.length) return status('Aquesta clau no té cap model Gemini disponible.');
@@ -217,30 +233,49 @@ export class Editor {
       };
       box.querySelector('#ed-glist').onclick = loadModels;
       // sense cap model triat encara: es carrega la llista i es tria el «flash» més nou
-      if (keyIn.value.trim() && !localStorage.getItem('gemini-model')) loadModels();
+      if (getKey() && !localStorage.getItem('gemini-model')) loadModels();
       const stopBtn = box.querySelector('#ed-gstop');
       stopBtn.onclick = () => ctrl?.abort();
       box.querySelector('#ed-ggo').onclick = async () => {
         if (!text()) return status('Primer enganxa un text.');
-        const key = keyIn.value.trim(); if (!key) return status('Primer enganxa la clau de Gemini.');
-        setKey(key);
+        const key = curKey(); if (!key) return status('Primer enganxa la clau de Gemini.');
+        if (keyIn.value.trim()) { setKey(key); keyIn.value = ''; }
         const model = sel.value, search = box.querySelector('#ed-gsearch').checked;
         setModel(model);
         ctrl = new AbortController(); stopBtn.hidden = false;
         const t0 = Date.now();
-        status(`Enviant el text a ${esc(model)}… (amb textos llargs pot trigar 1-3 minuts)`);
+        // textos llargs: per parts, perquè cada resposta hi càpiga i no se superi el límit per minut
+        const doc = docMode() ? this.docFor(text()) : null;
+        const parts = planParts(text(), doc?.blocks);
+        const target = eventsTarget(wordCount(text()));
+        const stories = [];
+        let usedModel = model, noSearch = false, truncated = false;
         try {
-          const { text: out, truncated, model: usedModel, noSearch } = await runGemini(promptFor(), {
-            key, model, search, maxOut, signal: ctrl.signal,
-            onProgress: n => status(`Gemini està escrivint la història… ${n.toLocaleString('ca')} caràcters · ${Math.round((Date.now() - t0) / 1000)} s`),
-          });
-          let story;
-          try { story = parseStoryJSON(out); }
-          catch (e) { if (!truncated) throw e; story = parseStoryJSON(repairTruncated(out)); }
-          story.generatedBy = 'gemini:' + model;
+          for (let k = 0; k < parts.length; k++) {
+            const P = parts[k], tp = Date.now();
+            const tag = parts.length > 1 ? `Part ${k + 1} de ${parts.length}: ` : '';
+            const known = stories.length ? mergeStories(stories) : null;
+            const prompt = buildPrompt(P.text, lang(), {
+              blocks: doc ? P.items : null, minEvents: eventsTarget(P.words),
+              part: parts.length > 1 ? { k: k + 1, K: parts.length } : null, known,
+            });
+            status(`${tag}enviant el text a ${esc(usedModel)}… (pot trigar 1-3 minuts)`);
+            const r = await runGemini(prompt, {
+              key, model: usedModel, search, maxOut, signal: ctrl.signal,
+              onProgress: n => status(`${tag}Gemini està escrivint… ${n.toLocaleString('ca')} caràcters · ${Math.round((Date.now() - tp) / 1000)} s (total ${Math.round((Date.now() - t0) / 1000)} s)`),
+            });
+            usedModel = r.model || usedModel; noSearch ||= r.noSearch; truncated ||= r.truncated;
+            let st;
+            try { st = parseStoryJSON(r.text); }
+            catch (e) { if (!r.truncated) throw e; st = parseStoryJSON(repairTruncated(r.text)); }
+            stories.push(st);
+          }
+          const story = mergeStories(stories);
+          story.generatedBy = 'gemini:' + usedModel;
           this.loadStoryFn(await finish(story));
           saveLocal(this.story);
-          status(`✓ ${this.story.events.length} esdeveniments i ${this.story.realms.length} regnes.` + (usedModel !== model ? ` (${esc(model)} ja havia gastat el límit gratuït d'avui: he fet servir ${esc(usedModel)}.)` : '') + (noSearch ? ' (La «Cerca a Google» no tenia quota gratuïta disponible: he analitzat el text sense cercar a internet.)' : '') + (truncated ? ' ⚠ La resposta s\'ha tallat pel límit de llargada: falten els últims esdeveniments (prova amb un tros del text cada vegada).' : '') +
+          const few = this.story.events.length < target ? ` ⚠ Gemini n'ha trobat menys dels ${target} que tocarien (5 per minut).` : '';
+          status(`✓ ${this.story.events.length} esdeveniments i ${this.story.realms.length} regnes.` + few + (usedModel !== model ? ` (${esc(model)} ja havia gastat el límit gratuït d'avui: he fet servir ${esc(usedModel)}.)` : '') + (noSearch ? ' (La «Cerca a Google» no tenia quota gratuïta disponible: he analitzat el text sense cercar a internet.)' : '') + (truncated ? ' ⚠ La resposta s\'ha tallat pel límit de llargada: falten els últims esdeveniments (prova amb un tros del text cada vegada).' : '') +
             `<br><button class="btn small" id="ed-review">Revisa els esdeveniments →</button>`);
           pane.querySelector('#ed-review').onclick = () => { this.tab = 'events'; this.render(); };
           this.player.goToEvent(0);
@@ -507,6 +542,36 @@ function pathLabel(e, a) {
   const near = c => { let b = null, bd = 1e9; for (const p of e.places) if (p.coord) { const d = (p.coord[0] - c[0]) ** 2 + (p.coord[1] - c[1]) ** 2; if (d < bd) { bd = d; b = p.name; } } return bd < 0.5 ? b : `${c[0].toFixed(1)}, ${c[1].toFixed(1)}`; };
   const p = a.path || [];
   return p.length ? `${near(p[0])} → ${near(p[p.length - 1])}` : (a.from && a.to ? `${a.from} → ${a.to}` : '');
+}
+
+/** Cada escena surt al mapa: si no porta cap lloc, agafa el de l'escena anterior (o la següent). */
+function placeEveryEvent(story) {
+  const has = e => (e.places || []).some(p => Array.isArray(p.coord));
+  const ev = story.events || [];
+  for (let i = 0; i < ev.length; i++) {
+    if (has(ev[i])) continue;
+    let j = i - 1; while (j >= 0 && !has(ev[j])) j--;
+    if (j < 0) { j = i + 1; while (j < ev.length && !has(ev[j])) j++; }
+    const src = ev[j];
+    if (!src) continue;
+    ev[i].places = src.places.filter(p => Array.isArray(p.coord)).map(p => ({ ...p }));
+    if (!ev[i].camera && src.camera) ev[i].camera = { ...src.camera };
+  }
+}
+
+/** Mode documental: si el document té una làmina dins el tros de text d'una escena, aquella és la seva imatge. */
+function docPlates(story) {
+  const imgs = (story.doc?.images || []).filter(im => im.src);
+  if (!imgs.length) return;
+  const ev = [...story.events].sort((a, b) => (a.block ?? 0) - (b.block ?? 0));
+  const used = new Set();
+  ev.forEach((e, k) => {
+    const from = e.block ?? 0, to = k + 1 < ev.length ? Math.max(from + 1, ev[k + 1].block ?? from + 1) : Infinity;
+    const im = imgs.find(x => !used.has(x.src) && x.after >= from && x.after < to);
+    if (!im) return;
+    used.add(im.src);
+    e.images = [{ src: im.src, full: im.src, caption: im.caption || '', title: im.caption || e.title, type: 'làmina', fromDoc: true }];
+  });
 }
 
 /** Desa la història al navegador (les imatges temporals del Word no hi caben: només es desen al fitxer descarregat). */

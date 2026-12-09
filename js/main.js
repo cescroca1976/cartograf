@@ -686,8 +686,14 @@ function wireEdits() {
     else if (e.code === 'Space') { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
-  $('#img-file').onchange = async e => {
-    const f = e.target.files?.[0];
+  $('#img-file').onchange = e => useImageFile(e.target.files?.[0]);
+  $('#ip-drive').onclick = async () => {
+    try {
+      const [f] = await window.cartografCloud.pickFiles({ kind: 'image', onProgress: t => toast(t, 4000) });
+      if (f) useImageFile(f);
+    } catch (err) { toast('No s\'ha pogut obrir des de Drive: ' + (err.message || err)); }
+  };
+  const useImageFile = async f => {
     if (!f || !target) return;
     try {
       const url = await readImageFile(f);
