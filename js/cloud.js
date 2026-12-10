@@ -296,7 +296,8 @@ export async function pickFiles({ kind = 'doc', multiple = false, onProgress = (
         else if (d[P.Response.ACTION] === P.Action.CANCEL) res([]);
       });
     const devKey = (localStorage.getItem('gd-api-key') || GOOGLE_API_KEY || '').trim();
-    if (devKey) b.setDeveloperKey(devKey);
+    // ?pickernokey a l'adreça: prova el selector sense clau (per diagnosticar problemes amb la clau)
+    if (devKey && !new URLSearchParams(location.search).has('pickernokey')) b.setDeveloperKey(devKey);
     if (multiple) b.enableFeature(P.Feature.MULTISELECT_ENABLED);
     try { b.build().setVisible(true); } catch (e) { rej(e); }
   });
