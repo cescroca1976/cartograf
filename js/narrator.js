@@ -1,5 +1,6 @@
 // Narració: API neuronal de Gemini TTS (mateixa clau gratuïta de Gemini) amb veu masculina
-// per defecte (Orus), i fallback automàtic a la Web Speech API del navegador si no hi ha clau o quota.
+// per defecte (Orus), reproducció directa per Web Audio API (compatible amb Android TV/Chromecast),
+// i fallback automàtic a la Web Speech API del navegador si no hi ha clau o quota.
 import { speechText } from './speechtext.js';
 import { getKey } from './analyzer/gemini.js';
 
@@ -19,38 +20,19 @@ const GEMINI_VOICES = [
   { id: 'Aoede',     label: 'Gemini · Aoede (femenina, càlida)' },
 ];
 
-/** Converteix PCM 16-bit mono (24 kHz) retornat per Gemini TTS en un Blob WAV reproduïble. */
-function pcmToWavBlob(b64, sampleRate = 24000) {
+/** Descodifica base64 PCM 16-bit LE mono (24 kHz) directament a Float32Array per a Web Audio API. */
+function pcmBase64ToFloat32(b64) {
   const bin = atob(b64);
-  const len = bin.length;
-  const buf = new ArrayBuffer(44 + len);
-  const v = new DataView(buf);
-  const w = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
-  w(0, 'RIFF');
-  v.setUint32(4, 36 + len, true);
-  w(8, 'WAVE');
-  w(12, 'fmt ');
-  v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true);          // PCM
-  v.setUint16(22, 1, true);          // mono
-  v.setUint32(24, sampleRate, true);
-  v.setUint32(28, sampleRate * 2, true);
-  v.setUint16(32, 2, true);
-  v.setUint16(34, 16, true);
-  w(36, 'data');
-  v.setUint32(40, len, true);
-  const out = new Uint8Array(buf, 44);
-  for (let i = 0; i < len; i++) out[i] = bin.charCodeAt(i);
-  return new Blob([buf], { type: 'audio/wav' });
-}
-
-function base64ToBlob(b64, mime) {
-  const m = String(mime || '').match(/rate=(\d+)/);
-  if (/pcm|L16/i.test(mime || '') || !mime) return pcmToWavBlob(b64, m ? Number(m[1]) : 24000);
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type: mime });
+  const samples = Math.floor(bin.length / 2);
+  const out = new Float32Array(samples);
+  for (let i = 0; i < samples; i++) {
+    const lo = bin.charCodeAt(i * 2);
+    const hi = bin.charCodeAt(i * 2 + 1);
+    let s = (hi << 8) | lo;
+    if (s >= 0x8000) s -= 0x10000;
+    out[i] = s / 32768;
+  }
+  return out;
 }
 
 export class Narrator {
@@ -60,10 +42,12 @@ export class Narrator {
     this.voiceURI = localStorage.getItem('voiceURI') || '';
     this.synth = window.speechSynthesis || null;
     this.voices = [];
-    this._audio = null;
+    this._ctx = null;
+    this._src = null;
+    this._raf = null;
     this._abort = null;
-    this._cache = new Map();          // clau -> objectURL (màx. 40 clips)
-    this._geminiDisabledUntil = 0;    // pausa temporal si s'esgota la quota TTS
+    this._cache = new Map();          // clau -> { pcm: Float32Array, rate: number } (màx. 40 clips)
+    this._geminiDisabledUntil = 0;
     if (this.synth) {
       const load = () => { this.voices = this.synth.getVoices(); this.onvoices?.(this.voices); };
       load();
@@ -73,6 +57,17 @@ export class Narrator {
   }
 
   get available() { return !!this.synth || !!getKey(); }
+
+  _audioCtx() {
+    if (!this._ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) this._ctx = new AC();
+    }
+    if (this._ctx && this._ctx.state === 'suspended') {
+      this._ctx.resume().catch(() => {});
+    }
+    return this._ctx;
+  }
 
   _geminiVoiceObjects(lang) {
     const tag = LANGS[lang] || lang || 'ca-ES';
@@ -127,7 +122,6 @@ export class Narrator {
     if (uri && uri.startsWith('gemini:')) this._geminiDisabledUntil = 0;
   }
 
-  /** Espera que el navegador hagi carregat la llista de veus (Chrome/Edge la carreguen tard). */
   waitVoices() {
     if (this.voices.length || !this.synth) return Promise.resolve();
     return new Promise(res => {
@@ -137,7 +131,6 @@ export class Narrator {
     });
   }
 
-  /** Veu per a l'idioma; per al català sense veu catalana, castellà com a últim recurs. Mai una veu d'un altre idioma. */
   voiceFor(lang) {
     const v = this.bestVoice(lang);
     if (v) return { voice: v, fallback: false };
@@ -145,55 +138,75 @@ export class Narrator {
     return { voice: null, fallback: false };
   }
 
-  /** Genera i reprodueix un fragment amb l'API de Gemini TTS. Retorna true si s'ha reproduït, false per fer fallback. */
+  /** Genera i reprodueix un fragment amb l'API de Gemini TTS via Web Audio API. */
   async _speakGemini(spoken, lang, voiceName, token, { onprogress } = {}) {
     const key = getKey();
     if (!key) return false;
-    const cacheKey = `${voiceName}|${lang}|${spoken}`;
-    let url = this._cache.get(cacheKey);
+    const ctx = this._audioCtx();
+    if (!ctx) return false;
 
-    if (!url) {
+    const cacheKey = `${voiceName}|${lang}|${spoken}`;
+    let clip = this._cache.get(cacheKey);
+
+    if (!clip) {
       const ctrl = new AbortController();
       this._abort = ctrl;
       const langName = LANG_NAMES[lang] || 'Catalan';
-      const prompt = `Read the following historical documentary narration in natural ${langName}, with a calm, clear, engaging narrator voice:\n\n${spoken}`;
+      const prompt = `Say in natural ${langName} with a warm, clear historical documentary narrator voice:\n\n${spoken}`;
+      const payload = JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: { prebuiltVoiceConfig: { voiceName } },
+          },
+        },
+      });
+
       try {
-        const r = await fetch(GEMINI_TTS_URL, {
-          method: 'POST',
-          signal: ctrl.signal,
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: { prebuiltVoiceConfig: { voiceName } },
-              },
-            },
-          }),
-        });
+        let r = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          r = await fetch(GEMINI_TTS_URL, {
+            method: 'POST',
+            signal: ctrl.signal,
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+            body: payload,
+          });
+          if (r.ok || (r.status !== 503 && r.status !== 500) || attempt === 1) break;
+          await new Promise(res => setTimeout(res, 3000));
+          if (this.token !== token) return false;
+        }
         if (this.token !== token) return false;
         if (!r.ok) {
+          let errMsg = `HTTP ${r.status}`;
+          try { errMsg = (await r.json()).error?.message || errMsg; } catch { /* res */ }
           if (r.status === 429 || r.status === 403) {
-            this._geminiDisabledUntil = Date.now() + 5 * 60 * 1000;
-            this.onstatus?.('Límit de veu Gemini API assolit temporalment: s\'usa la veu del navegador.');
+            this._geminiDisabledUntil = Date.now() + 3 * 60 * 1000;
           }
+          this.onstatus?.(`Veu Gemini API (${r.status}): ${errMsg.slice(0, 120)}`);
           return false;
         }
         const j = await r.json();
-        const part = j.candidates?.[0]?.content?.parts?.find(p => p.inlineData?.data);
-        if (!part) return false;
-        const blob = base64ToBlob(part.inlineData.data, part.inlineData.mimeType);
-        url = URL.createObjectURL(blob);
-        this._cache.set(cacheKey, url);
+        const parts = j.candidates?.[0]?.content?.parts || [];
+        const inline = parts.map(p => p.inlineData || p.inline_data).find(d => d?.data);
+        if (!inline?.data) {
+          this.onstatus?.('Veu Gemini API no ha retornat àudio.');
+          return false;
+        }
+        const mime = inline.mimeType || inline.mime_type || 'audio/L16;rate=24000';
+        const rateMatch = String(mime).match(/rate=(\d+)/);
+        const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+        const pcm = pcmBase64ToFloat32(inline.data);
+        if (!pcm.length) return false;
+
+        clip = { pcm, sampleRate };
+        this._cache.set(cacheKey, clip);
         if (this._cache.size > 40) {
-          const oldest = this._cache.keys().next().value;
-          URL.revokeObjectURL(this._cache.get(oldest));
-          this._cache.delete(oldest);
+          this._cache.delete(this._cache.keys().next().value);
         }
       } catch (e) {
         if (e?.name === 'AbortError') return false;
-        console.warn('Gemini TTS error:', e);
+        this.onstatus?.('Error de xarxa amb Veu Gemini API: ' + (e?.message || e));
         return false;
       } finally {
         if (this._abort === ctrl) this._abort = null;
@@ -201,25 +214,49 @@ export class Narrator {
     }
 
     if (this.token !== token) return false;
-    return new Promise(resolve => {
-      const audio = new Audio(url);
-      this._audio = audio;
-      audio.playbackRate = this.rate || 1;
-      let done = false;
-      const finish = ok => {
-        if (done) return;
-        done = true;
-        if (this._audio === audio) this._audio = null;
-        resolve(ok);
-      };
-      audio.onplay = () => onprogress?.(0, false);
-      audio.ontimeupdate = () => {
-        if (audio.duration > 0) onprogress?.(Math.min(1, audio.currentTime / audio.duration), true);
-      };
-      audio.onended = () => { onprogress?.(1, true); finish(true); };
-      audio.onerror = () => finish(false);
-      audio.play().catch(() => finish(false));
-    });
+    try {
+      if (ctx.state === 'suspended') await ctx.resume();
+      const buffer = ctx.createBuffer(1, clip.pcm.length, clip.sampleRate);
+      buffer.copyToChannel(clip.pcm, 0);
+
+      return await new Promise(resolve => {
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        const rate = this.rate || 1;
+        src.playbackRate.value = rate;
+        src.connect(ctx.destination);
+        this._src = src;
+
+        const dur = buffer.duration / rate;
+        const tStart = ctx.currentTime;
+        let done = false;
+        const finish = ok => {
+          if (done) return;
+          done = true;
+          if (this._raf) { cancelAnimationFrame(this._raf); this._raf = null; }
+          if (this._src === src) this._src = null;
+          resolve(ok);
+        };
+
+        const tick = () => {
+          if (done || this.token !== token) return;
+          const elapsed = Math.max(0, ctx.currentTime - tStart);
+          onprogress?.(Math.min(1, dur > 0 ? elapsed / dur : 1), true);
+          this._raf = requestAnimationFrame(tick);
+        };
+
+        src.onended = () => {
+          onprogress?.(1, true);
+          finish(this.token === token);
+        };
+        onprogress?.(0, false);
+        src.start(0);
+        this._raf = requestAnimationFrame(tick);
+      });
+    } catch (e) {
+      this.onstatus?.('Error reproduint àudio Gemini: ' + (e?.message || e));
+      return false;
+    }
   }
 
   /** Llegeix el text. Retorna una promesa que es resol en acabar (o en cancel·lar). */
@@ -234,14 +271,12 @@ export class Narrator {
     if (preferred?.isGemini && this._canUseGemini()) {
       const ok = await this._speakGemini(spoken, lang, preferred.geminiId, token, { onprogress });
       if (ok || this.token !== token) return ok;
-      // Si falla l'API TTS, continua automàticament amb la veu del navegador
     }
 
     if (!this.synth) return false;
     await this.waitVoices();
     if (this.token !== token) return false;
 
-    // Si la veu seleccionada era de Gemini i ha fallat, busca la millor veu local
     let voice = null, fallback = false;
     if (preferred && !preferred.isGemini) {
       voice = preferred;
@@ -257,7 +292,6 @@ export class Narrator {
       `Aquest navegador no té cap veu per a l'idioma «${lang}».`);
     if (!voice) return false;
 
-    // Chrome talla els textos llargs: es llegeix per frases, sempre amb la mateixa veu
     const parts = spoken.match(/[^.!?;:]+[.!?;:]*\s*/g) || [spoken];
     const starts = []; let acc = 0;
     for (const p of parts) { starts.push(acc); acc += p.length; }
@@ -280,18 +314,17 @@ export class Narrator {
         this.synth.speak(u);
       };
       next();
-      // seguretat: si el navegador no arrenca la veu en 8 s, es continua igualment
       setTimeout(() => { if (!started) finish(false); }, 8000);
     });
   }
 
   pause() {
-    this._audio?.pause();
+    if (this._ctx && this._ctx.state === 'running') this._ctx.suspend().catch(() => {});
     this.synth?.pause();
   }
 
   resume() {
-    if (this._audio) { this._audio.play().catch(() => {}); return; }
+    if (this._ctx && this._ctx.state === 'suspended') { this._ctx.resume().catch(() => {}); return; }
     this.synth?.resume();
   }
 
@@ -299,9 +332,10 @@ export class Narrator {
     this.token = null;
     try { this._abort?.abort(); } catch { /* res */ }
     this._abort = null;
-    if (this._audio) {
-      try { this._audio.pause(); this._audio.src = ''; } catch { /* res */ }
-      this._audio = null;
+    if (this._raf) { cancelAnimationFrame(this._raf); this._raf = null; }
+    if (this._src) {
+      try { this._src.onended = null; this._src.stop(); this._src.disconnect(); } catch { /* res */ }
+      this._src = null;
     }
     this.synth?.cancel();
   }
