@@ -203,6 +203,22 @@ export class DocDirector {
   async run() {
     const token = this.token = Symbol();
     const blocks = this.story.doc.blocks;
+    // Pre-genera tot el text del documental en 1 sola crida TTS (o grans blocs) per estalviar quota
+    if (this.narrator.enabled && this.narrator.prepareTexts) {
+      const allTexts = [];
+      for (let b = this.bi; b < blocks.length; b++) {
+        const s0 = (b === this.bi) ? this.si : 0;
+        for (let s = s0; s < (this.sent[b]?.length || 0); s++) {
+          const key = b + ':' + s;
+          for (const ei of this.evAt.get(key) || []) {
+            allTexts.push(yearPhrase(this.story.events[ei], this.story.lang));
+          }
+          allTexts.push(this.sent[b][s]);
+        }
+      }
+      await this.narrator.prepareTexts(allTexts, this.story.lang);
+      if (this.token !== token) return;
+    }
     while (this.bi < blocks.length) {
       const b = this.bi;
       if (this.si === 0) this.ui.onDocBlock?.(this, b, 0);

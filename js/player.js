@@ -40,6 +40,13 @@ export class Player {
   play() {
     if (!this.story) return;
     if (this.t >= this.story.end) this.seek(this.story.start);
+    if (this.narrator.enabled && this.narrator.prepareTexts && this.story.events?.length) {
+      const texts = this.story.events
+        .slice(Math.max(0, this.lastShown + 1))
+        .map(ev => ev.narration || [ev.title, ev.text].filter(Boolean).join('. '))
+        .filter(Boolean);
+      if (texts.length) this.narrator.prepareTexts(texts, this.story.lang);
+    }
     this.playing = true; this.lastFrame = performance.now();
     this.narrator.resume();
     this.ui.onPlayState?.(true);

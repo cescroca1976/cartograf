@@ -1,14 +1,21 @@
-// Narració: API neuronal de Gemini TTS (mateixa clau gratuïta de Gemini) amb veu masculina
-// per defecte (Orus), reproducció nativa via Android AudioTrack a Chromecast (o Web Audio API al navegador),
-// i fallback automàtic a TextToSpeech natiu d'Android / Web Speech API si s'assoleix la quota.
+// Narració: API neuronal de Gemini TTS (mateixa clau gratuïta de Gemini) amb:
+// - Generació agrupada de tot el text en 1 sola sol·licitud (o grans blocs de ~3.500 caràcters)
+//   i tall automàtic als silencis entre frases per mantenir la sincronització amb el mapa.
+// - Descobriment i rotació automàtica entre tots els models «-tts» disponibles a la clau.
+// - Memòria cau persistent a IndexedDB (no torna a gastar quota en repetir).
+// - Reproducció nativa via Android AudioTrack a Chromecast (o Web Audio API al navegador)
+//   i fallback automàtic a TextToSpeech natiu d'Android / Web Speech API.
 import { speechText } from './speechtext.js';
 import { getKey } from './analyzer/gemini.js';
 
+const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const LANGS = { ca: 'ca-ES', es: 'es-ES', en: 'en-GB', fr: 'fr-FR', it: 'it-IT', pt: 'pt-PT', de: 'de-DE' };
 const LANG_NAMES = { ca: 'Catalan', es: 'Spanish', en: 'English', fr: 'French', it: 'Italian', pt: 'Portuguese', de: 'German' };
 
-const GEMINI_TTS_MODEL = 'gemini-2.5-flash-preview-tts';
-const GEMINI_TTS_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_TTS_MODEL}:generateContent`;
+const DEFAULT_TTS_MODELS = [
+  'gemini-2.5-flash-preview-tts',
+  'gemini-2.5-pro-preview-tts',
+];
 
 const GEMINI_VOICES = [
   { id: 'Orus',      label: 'Gemini · Orus (masculina, documental)' },
@@ -20,19 +27,128 @@ const GEMINI_VOICES = [
   { id: 'Aoede',     label: 'Gemini · Aoede (femenina, càlida)' },
 ];
 
-/** Descodifica base64 PCM 16-bit LE mono (24 kHz) a Float32Array per a Web Audio API. */
-function pcmBase64ToFloat32(b64) {
+// ---------- utilitats PCM / base64 ----------
+function base64ToInt16(b64) {
   const bin = atob(b64);
-  const samples = Math.floor(bin.length / 2);
-  const out = new Float32Array(samples);
-  for (let i = 0; i < samples; i++) {
-    const lo = bin.charCodeAt(i * 2);
-    const hi = bin.charCodeAt(i * 2 + 1);
-    let s = (hi << 8) | lo;
+  const n = Math.floor(bin.length / 2);
+  const out = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    let s = (bin.charCodeAt(i * 2 + 1) << 8) | bin.charCodeAt(i * 2);
     if (s >= 0x8000) s -= 0x10000;
-    out[i] = s / 32768;
+    out[i] = s;
   }
   return out;
+}
+
+function int16ToBase64(pcm) {
+  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  let bin = '';
+  const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  }
+  return btoa(bin);
+}
+
+function pcmBase64ToFloat32(b64) {
+  const i16 = base64ToInt16(b64);
+  const out = new Float32Array(i16.length);
+  for (let i = 0; i < i16.length; i++) out[i] = i16[i] / 32768;
+  return out;
+}
+
+/**
+ * Talla un PCM continu (generat amb 1 sola crida per a múltiples frases) en segments per frase,
+ * ajustant cada punt de tall al silenci de mínima energia més proper (±0,65 s).
+ */
+function slicePcmByTexts(pcm, sampleRate, texts) {
+  if (texts.length <= 1) return [pcm];
+  const weights = texts.map(t => Math.max(8, t.length + 14));
+  const totalW = weights.reduce((a, b) => a + b, 0);
+  const cuts = [0];
+  let acc = 0;
+  const searchRadius = Math.floor(sampleRate * 0.65);
+  const win = Math.floor(sampleRate * 0.04); // finestra de 40 ms
+
+  for (let i = 0; i < texts.length - 1; i++) {
+    acc += weights[i];
+    const est = Math.floor((acc / totalW) * pcm.length);
+    const prev = cuts[cuts.length - 1] + Math.floor(sampleRate * 0.2);
+    const lo = Math.max(prev, est - searchRadius);
+    const hi = Math.min(pcm.length - win - 1, est + searchRadius);
+    let bestPos = Math.max(prev, Math.min(pcm.length - 1, est));
+    let bestEnergy = Infinity;
+    if (hi > lo) {
+      const step = Math.max(1, Math.floor(win / 2));
+      for (let p = lo; p <= hi; p += step) {
+        let e = 0;
+        for (let k = 0; k < win; k += 4) {
+          const v = pcm[p + k];
+          e += v * v;
+        }
+        if (e < bestEnergy) {
+          bestEnergy = e;
+          bestPos = p + Math.floor(win / 2);
+        }
+      }
+    }
+    cuts.push(bestPos);
+  }
+  cuts.push(pcm.length);
+
+  const slices = [];
+  for (let i = 0; i < texts.length; i++) {
+    slices.push(pcm.subarray(cuts[i], cuts[i + 1]));
+  }
+  return slices;
+}
+
+// ---------- memòria cau persistent a IndexedDB ----------
+const AUDIO_DB = 'cartograf_tts_audio', AUDIO_STORE = 'clips', AUDIO_TTL = 7 * 24 * 3600e3;
+let _audioDb = null;
+function openAudioDb() {
+  return _audioDb ||= new Promise((res, rej) => {
+    try {
+      const r = indexedDB.open(AUDIO_DB, 1);
+      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(AUDIO_STORE)) r.result.createObjectStore(AUDIO_STORE, { keyPath: 'k' }); };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    } catch (e) { rej(e); }
+  });
+}
+async function idbGetClip(k) {
+  try {
+    const db = await openAudioDb();
+    return await new Promise(res => {
+      const r = db.transaction(AUDIO_STORE, 'readonly').objectStore(AUDIO_STORE).get(k);
+      r.onsuccess = () => res(r.result && Date.now() - (r.result.ts || 0) < AUDIO_TTL ? r.result : null);
+      r.onerror = () => res(null);
+    });
+  } catch { return null; }
+}
+async function idbPutClip(k, clip) {
+  try {
+    const db = await openAudioDb();
+    await new Promise(res => {
+      const tx = db.transaction(AUDIO_STORE, 'readwrite');
+      tx.objectStore(AUDIO_STORE).put({ k, b64: clip.b64, sampleRate: clip.sampleRate, ts: Date.now() });
+      tx.oncomplete = tx.onerror = () => res();
+    });
+  } catch { /* res */ }
+}
+
+// ---------- gestió de models TTS i quota diària ----------
+const TTS_EXH_KEY = 'gemini-tts-exhausted';
+const todayPT = () => new Date(Date.now() - 8 * 3600e3).toISOString().slice(0, 10);
+function getExhaustedTts() {
+  try {
+    const v = JSON.parse(localStorage.getItem(TTS_EXH_KEY) || '{}');
+    return v.day === todayPT() ? (v.models || []) : [];
+  } catch { return []; }
+}
+function markTtsExhausted(model) {
+  const list = [...new Set([...getExhaustedTts(), model])];
+  try { localStorage.setItem(TTS_EXH_KEY, JSON.stringify({ day: todayPT(), models: list })); } catch { /* res */ }
 }
 
 let _androidAudioSeq = 1;
@@ -63,14 +179,15 @@ export class Narrator {
     this._src = null;
     this._raf = null;
     this._abort = null;
-    this._cache = new Map();          // clau -> { b64, sampleRate } (màx. 40 clips)
+    this._cache = new Map();
+    this._ttsModels = null;
     this._geminiDisabledUntil = 0;
     if (this.synth) {
       const load = () => { this.voices = this.synth.getVoices(); this.onvoices?.(this.voices); };
       load();
       this.synth.addEventListener?.('voiceschanged', load);
     }
-    window.addEventListener('cartograf:gemini-key', () => this.onvoices?.(this.voices));
+    window.addEventListener('cartograf:gemini-key', () => { this._ttsModels = null; this.onvoices?.(this.voices); });
   }
 
   get available() { return !!this.synth || !!getKey() || !!window.AndroidAudio; }
@@ -96,6 +213,27 @@ export class Narrator {
       isGemini: true,
       geminiId: g.id,
     }));
+  }
+
+  /** Descobreix tots els models «-tts» disponibles per a la clau de Gemini (per rotar si un esgota el límit). */
+  async _discoverTtsModels(key) {
+    if (this._ttsModels) return this._ttsModels;
+    const found = [...DEFAULT_TTS_MODELS];
+    try {
+      const r = await fetch(`${BASE}/models?pageSize=100`, { headers: { 'x-goog-api-key': key } });
+      if (r.ok) {
+        const j = await r.json();
+        const apiTts = (j.models || [])
+          .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+          .map(m => m.name.replace(/^models\//, ''))
+          .filter(id => /gemini.*tts/i.test(id));
+        // Primer els flash (més ràpids/generosos), després els pro
+        apiTts.sort((a, b) => (/flash/i.test(a) ? 0 : 1) - (/flash/i.test(b) ? 0 : 1) || b.localeCompare(a, 'en', { numeric: true }));
+        for (const id of apiTts) if (!found.includes(id)) found.unshift(id);
+      }
+    } catch { /* usa la llista per defecte */ }
+    this._ttsModels = [...new Set(found)];
+    return this._ttsModels;
   }
 
   _canUseGemini() {
@@ -154,75 +292,168 @@ export class Narrator {
     return { voice: null, fallback: false };
   }
 
-  /** Genera i reprodueix un fragment amb l'API de Gemini TTS (Android AudioTrack o Web Audio API). */
-  async _speakGemini(spoken, lang, voiceName, token, { onprogress } = {}) {
+  /** Crida l'API de Gemini TTS rotant automàticament entre tots els models TTS disponibles. */
+  async _fetchGeminiAudio(textToSpeak, lang, voiceName, signal) {
     const key = getKey();
-    if (!key) return false;
+    if (!key) return null;
+    const allModels = await this._discoverTtsModels(key);
+    const exhausted = getExhaustedTts();
+    const candidates = allModels.filter(m => !exhausted.includes(m));
+    if (!candidates.length) {
+      this._geminiDisabledUntil = Date.now() + 5 * 60 * 1000;
+      this.onstatus?.('Tots els models Gemini TTS han arribat al límit diari gratuït (es reinicia a les 9:00): s\'usa la veu local.');
+      return null;
+    }
 
-    const cacheKey = `${voiceName}|${lang}|${spoken}`;
-    let clip = this._cache.get(cacheKey);
-
-    if (!clip) {
-      const ctrl = new AbortController();
-      this._abort = ctrl;
-      const langName = LANG_NAMES[lang] || 'Catalan';
-      const prompt = `Say in natural ${langName} with a warm, clear historical documentary narrator voice:\n\n${spoken}`;
-      const payload = JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: { prebuiltVoiceConfig: { voiceName } },
-          },
+    const langName = LANG_NAMES[lang] || 'Catalan';
+    const prompt = `Read the following historical documentary narration in natural ${langName}, with a calm, clear, engaging narrator voice. Pause briefly at each blank line:\n\n${textToSpeak}`;
+    const payload = JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName } },
         },
-      });
+      },
+    });
 
-      try {
-        let r = null;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          r = await fetch(GEMINI_TTS_URL, {
+    for (const model of candidates) {
+      const url = `${BASE}/models/${encodeURIComponent(model)}:generateContent`;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let r;
+        try {
+          r = await fetch(url, {
             method: 'POST',
-            signal: ctrl.signal,
+            signal,
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
             body: payload,
           });
-          if (r.ok || (r.status !== 503 && r.status !== 500) || attempt === 1) break;
-          await new Promise(res => setTimeout(res, 3000));
-          if (this.token !== token) return false;
+        } catch (e) {
+          if (e?.name === 'AbortError') return null;
+          console.warn('Gemini TTS network error:', model, e);
+          break;
         }
-        if (this.token !== token) return false;
-        if (!r.ok) {
-          let errMsg = `HTTP ${r.status}`;
-          try { errMsg = (await r.json()).error?.message || errMsg; } catch { /* res */ }
-          console.warn('Gemini TTS HTTP error:', r.status, errMsg);
-          if (r.status === 429 || r.status === 403) {
-            this._geminiDisabledUntil = Date.now() + 3 * 60 * 1000;
+        if (r.ok) {
+          const j = await r.json();
+          const parts = j.candidates?.[0]?.content?.parts || [];
+          const inline = parts.map(p => p.inlineData || p.inline_data).find(d => d?.data);
+          if (inline?.data) {
+            const mime = inline.mimeType || inline.mime_type || 'audio/L16;rate=24000';
+            const rateMatch = String(mime).match(/rate=(\d+)/);
+            return { b64: inline.data, sampleRate: rateMatch ? Number(rateMatch[1]) : 24000, model };
           }
-          this.onstatus?.(`Veu Gemini API (${r.status}): ${errMsg.slice(0, 110)}`);
-          return false;
+          break;
         }
-        const j = await r.json();
-        const parts = j.candidates?.[0]?.content?.parts || [];
-        const inline = parts.map(p => p.inlineData || p.inline_data).find(d => d?.data);
-        if (!inline?.data) {
-          console.warn('Gemini TTS: resposta sense inlineData');
-          this.onstatus?.('Veu Gemini API no ha retornat àudio.');
-          return false;
-        }
-        const mime = inline.mimeType || inline.mime_type || 'audio/L16;rate=24000';
-        const rateMatch = String(mime).match(/rate=(\d+)/);
-        const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+        let errMsg = `HTTP ${r.status}`;
+        try { errMsg = (await r.json()).error?.message || errMsg; } catch { /* res */ }
+        console.warn('Gemini TTS error:', model, r.status, errMsg);
 
-        clip = { b64: inline.data, sampleRate };
-        this._cache.set(cacheKey, clip);
-        if (this._cache.size > 40) {
-          this._cache.delete(this._cache.keys().next().value);
+        if (r.status === 503 || r.status === 500) {
+          if (attempt === 0) { await new Promise(res => setTimeout(res, 3000)); continue; }
+          break; // prova el següent model TTS
         }
-      } catch (e) {
-        if (e?.name === 'AbortError') return false;
-        console.warn('Gemini TTS network error:', e);
-        this.onstatus?.('Error de xarxa amb Veu Gemini API: ' + (e?.message || e));
-        return false;
+        if (r.status === 429) {
+          if (/per day|free_tier_requests|limit:\s*0/i.test(errMsg)) {
+            markTtsExhausted(model);
+          }
+          break; // prova el següent model TTS
+        }
+        if (r.status === 404 || r.status === 403 || r.status === 400) {
+          markTtsExhausted(model);
+          break; // model no disponible per a aquesta clau: prova el següent
+        }
+        break;
+      }
+    }
+
+    this._geminiDisabledUntil = Date.now() + 3 * 60 * 1000;
+    this.onstatus?.('Cap model Gemini TTS té quota disponible ara mateix: s\'usa la veu local.');
+    return null;
+  }
+
+  /**
+   * Pre-genera tot el text d'un documental en 1 sola sol·licitud API (o grans blocs de ~3.500 caràcters)
+   * en lloc d'1 sol·licitud per frase/paràgraf, i desa cada segment a memòria cau i IndexedDB.
+   */
+  async prepareTexts(rawTexts, lang = 'ca') {
+    if (!this.enabled || !this._canUseGemini() || !Array.isArray(rawTexts) || !rawTexts.length) return;
+    const preferred = this.bestVoice(lang);
+    if (!preferred?.isGemini) return;
+    const voiceName = preferred.geminiId;
+
+    const spokenList = rawTexts.map(t => speechText(t, lang)).filter(Boolean);
+    // Comprova quines frases falten (no són a memòria ni a IndexedDB)
+    const missing = [];
+    for (const s of spokenList) {
+      const ck = `${voiceName}|${lang}|${s}`;
+      if (this._cache.has(ck)) continue;
+      const fromDb = await idbGetClip(ck);
+      if (fromDb?.b64) {
+        this._cache.set(ck, { b64: fromDb.b64, sampleRate: fromDb.sampleRate || 24000 });
+        continue;
+      }
+      if (!missing.includes(s)) missing.push(s);
+    }
+    if (!missing.length) return;
+
+    // Agrupa tot el text pendent en blocs grans (~3.400 caràcters cadascun = 1 sola crida per documental típic!)
+    const MAX_CHARS = 3400;
+    const batches = [];
+    let cur = [], curLen = 0;
+    for (const s of missing) {
+      if (cur.length && curLen + s.length + 4 > MAX_CHARS) {
+        batches.push(cur);
+        cur = []; curLen = 0;
+      }
+      cur.push(s);
+      curLen += s.length + 4;
+    }
+    if (cur.length) batches.push(cur);
+
+    this.onstatus?.(`Generant la veu del documental en ${batches.length} ${batches.length === 1 ? 'sola petició' : 'blocs'} amb Gemini (${voiceName})…`);
+
+    for (let bi = 0; bi < batches.length; bi++) {
+      if (!this._canUseGemini()) break;
+      const batch = batches[bi];
+      const combined = batch.join('\n\n');
+      const res = await this._fetchGeminiAudio(combined, lang, voiceName);
+      if (!res?.b64) break;
+      const fullPcm = base64ToInt16(res.b64);
+      const slices = slicePcmByTexts(fullPcm, res.sampleRate, batch);
+      for (let i = 0; i < batch.length; i++) {
+        const ck = `${voiceName}|${lang}|${batch[i]}`;
+        const clip = { b64: int16ToBase64(slices[i]), sampleRate: res.sampleRate };
+        this._cache.set(ck, clip);
+        idbPutClip(ck, clip);
+      }
+      if (batches.length > 1) {
+        this.onstatus?.(`✓ Veu generada (${bi + 1}/${batches.length}, model ${res.model}).`);
+      } else {
+        this.onstatus?.(`✓ Veu completa generada en 1 sola petició (${res.model}).`);
+      }
+    }
+  }
+
+  /** Reprodueix un clip PCM (des de memòria cau, IndexedDB o API Gemini). */
+  async _speakGemini(spoken, lang, voiceName, token, { onprogress } = {}) {
+    const cacheKey = `${voiceName}|${lang}|${spoken}`;
+    let clip = this._cache.get(cacheKey);
+    if (!clip) {
+      const fromDb = await idbGetClip(cacheKey);
+      if (fromDb?.b64) {
+        clip = { b64: fromDb.b64, sampleRate: fromDb.sampleRate || 24000 };
+        this._cache.set(cacheKey, clip);
+      }
+    }
+    if (!clip) {
+      const ctrl = new AbortController();
+      this._abort = ctrl;
+      try {
+        const res = await this._fetchGeminiAudio(spoken, lang, voiceName, ctrl.signal);
+        if (!res?.b64 || this.token !== token) return false;
+        clip = { b64: res.b64, sampleRate: res.sampleRate };
+        this._cache.set(cacheKey, clip);
+        idbPutClip(cacheKey, clip);
       } finally {
         if (this._abort === ctrl) this._abort = null;
       }
@@ -230,7 +461,7 @@ export class Narrator {
 
     if (this.token !== token) return false;
 
-    // 1a. Reproducció nativa directa via Android AudioTrack (Chromecast TV: sense bloquejos d'autoplay)
+    // 1a. Reproducció nativa directa via Android AudioTrack (Chromecast TV)
     if (window.AndroidAudio?.playPcmBase64) {
       return new Promise(resolve => {
         const id = 'pcm_' + (_androidAudioSeq++);
@@ -296,14 +527,14 @@ export class Narrator {
     const token = this.token = Symbol();
     const spoken = speechText(text, lang);
 
-    // 1. Intenta primer la veu neuronal de Gemini per API si és la seleccionada o per defecte
+    // 1. Veu neuronal de Gemini per API (des de memòria cau pre-generada o petició individual)
     const preferred = this.bestVoice(lang);
     if (preferred?.isGemini && this._canUseGemini()) {
       const ok = await this._speakGemini(spoken, lang, preferred.geminiId, token, { onprogress });
       if (ok || this.token !== token) return ok;
     }
 
-    // 2. Fallback natiu d'Android TV TextToSpeech (quan s'executa dins Cartògraf Lite al Chromecast)
+    // 2. Fallback natiu d'Android TV TextToSpeech (dins Cartògraf Lite al Chromecast)
     if (window.AndroidAudio?.speakFallback) {
       return new Promise(resolve => {
         const id = 'tts_' + (_androidAudioSeq++);
