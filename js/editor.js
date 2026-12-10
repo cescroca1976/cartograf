@@ -10,6 +10,51 @@ import { seaRoute } from './analyzer/searoute.js';
 import { unitAt, unitInfo, resolveUnits } from './geo.js';
 import { PALETTE, slug, ARROW_KINDS, formatYear } from './story.js';
 
+// ---------- memòria cau de històries completes (text + imatges + personatges) a IndexedDB ----------
+const STORY_DB = 'cartograf_full_stories', STORY_STORE = 'stories', STORY_TTL = 30 * 24 * 3600e3;
+let _storyDb = null;
+function openStoryDb() {
+  return _storyDb ||= new Promise((res, rej) => {
+    try {
+      const r = indexedDB.open(STORY_DB, 1);
+      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(STORY_STORE)) r.result.createObjectStore(STORY_STORE, { keyPath: 'k' }); };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    } catch (e) { rej(e); }
+  });
+}
+async function storyCacheKey(text, lang, isDoc) {
+  const raw = `${lang}|${isDoc ? 1 : 0}|${text}`;
+  try {
+    const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('');
+  } catch {
+    let h = 2166136261;
+    for (let i = 0; i < raw.length; i++) h = Math.imul(h ^ raw.charCodeAt(i), 16777619);
+    return 's' + (h >>> 0).toString(16) + '_' + raw.length;
+  }
+}
+async function getCachedStory(k) {
+  try {
+    const db = await openStoryDb();
+    return await new Promise(res => {
+      const r = db.transaction(STORY_STORE, 'readonly').objectStore(STORY_STORE).get(k);
+      r.onsuccess = () => res(r.result && Date.now() - (r.result.ts || 0) < STORY_TTL ? r.result.story : null);
+      r.onerror = () => res(null);
+    });
+  } catch { return null; }
+}
+async function putCachedStory(k, story) {
+  try {
+    const db = await openStoryDb();
+    await new Promise(res => {
+      const tx = db.transaction(STORY_STORE, 'readwrite');
+      tx.objectStore(STORY_STORE).put({ k, story: structuredClone(story), ts: Date.now() });
+      tx.oncomplete = tx.onerror = () => res();
+    });
+  } catch { /* res */ }
+}
+
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const SAMPLE = `La Segona Guerra Púnica
 
@@ -247,10 +292,34 @@ export class Editor {
         if (keyIn.value.trim()) { setKey(key); keyIn.value = ''; }
         const model = sel.value, search = box.querySelector('#ed-gsearch').checked;
         setModel(model);
+        const doc = docMode() ? this.docFor(text()) : null;
+
+        // 0) Si aquest mateix document ja s'havia analitzat i enriquit (imatges + personatges), es recupera a l'instant i es reprodueix!
+        const fullKey = await storyCacheKey(text(), lang(), docMode());
+        const cachedFull = await getCachedStory(fullKey);
+        if (cachedFull?.events?.length) {
+          // Si el Word té làmines locals (blob:), actualitza les adreces amb les del fitxer acabat de carregar
+          if (doc?.images?.length && cachedFull.doc?.images?.length) {
+            cachedFull.doc.images.forEach((im, idx) => {
+              if (doc.images[idx]?.src) im.src = doc.images[idx].src;
+            });
+          }
+          this.loadStoryFn(cachedFull);
+          saveLocal(this.story);
+          status(`✓ Història recuperada a l'instant amb totes les imatges i personatges (${this.story.events.length} esdeveniments). Reproduint…`);
+          this.root.hidden = true;
+          const tEl = document.getElementById('toast');
+          if (tEl) { tEl.textContent = '✓ Documental complet recuperat (text, imatges i personatges) — reproduint!'; tEl.hidden = false; setTimeout(() => { tEl.hidden = true; }, 5000); }
+          setTimeout(() => {
+            const ctl = window.app?.director?.active ? window.app.director : this.player;
+            if (ctl && !ctl.playing) ctl.play();
+          }, 400);
+          return;
+        }
+
         ctrl = new AbortController(); stopBtn.hidden = false;
         const t0 = Date.now();
         // textos llargs: per parts, perquè cada resposta hi càpiga i no se superi el límit per minut
-        const doc = docMode() ? this.docFor(text()) : null;
         const parts = planParts(text(), doc?.blocks);
         const target = eventsTarget(wordCount(text()));
         const stories = [];
@@ -277,7 +346,9 @@ export class Editor {
           }
           const story = mergeStories(stories);
           story.generatedBy = 'gemini:' + usedModel;
-          this.loadStoryFn(await finish(story));
+          const finishedStory = await finish(story);
+          await putCachedStory(fullKey, finishedStory);
+          this.loadStoryFn(finishedStory);
           saveLocal(this.story);
           const few = this.story.events.length < target ? ` ⚠ Gemini n'ha trobat menys dels ${target} que tocarien (5 per minut).` : '';
           status(`✓ ${this.story.events.length} esdeveniments i ${this.story.realms.length} regnes.` + few + (usedModel !== model ? ` (${esc(model)} ja havia gastat el límit gratuït d'avui: he fet servir ${esc(usedModel)}.)` : '') + (noSearch ? ' (La «Cerca a Google» no tenia quota gratuïta disponible: he analitzat el text sense cercar a internet.)' : '') + (truncated ? ' ⚠ La resposta s\'ha tallat pel límit de llargada: falten els últims esdeveniments (prova amb un tros del text cada vegada).' : '') +
