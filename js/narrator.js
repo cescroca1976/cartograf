@@ -321,18 +321,26 @@ export class Narrator {
       const url = `${BASE}/models/${encodeURIComponent(model)}:generateContent`;
       for (let attempt = 0; attempt < 2; attempt++) {
         let r;
+        const tCtrl = new AbortController();
+        const timer = setTimeout(() => tCtrl.abort(), 50000); // màx. 50 s perquè no es pengi mai
+        const onExtAbort = () => tCtrl.abort();
+        signal?.addEventListener?.('abort', onExtAbort, { once: true });
         try {
           r = await fetch(url, {
             method: 'POST',
-            signal,
+            signal: tCtrl.signal,
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
             body: payload,
           });
         } catch (e) {
-          if (e?.name === 'AbortError') return null;
-          console.warn('Gemini TTS network error:', model, e);
+          clearTimeout(timer);
+          signal?.removeEventListener?.('abort', onExtAbort);
+          if (signal?.aborted) return null;
+          console.warn('Gemini TTS timeout/network error:', model, e);
           break;
         }
+        clearTimeout(timer);
+        signal?.removeEventListener?.('abort', onExtAbort);
         if (r.ok) {
           const j = await r.json();
           const parts = j.candidates?.[0]?.content?.parts || [];
@@ -396,8 +404,10 @@ export class Narrator {
     }
     if (!missing.length) return;
 
-    // Agrupa tot el text pendent en blocs grans (~3.400 caràcters cadascun = 1 sola crida per documental típic!)
-    const MAX_CHARS = 3400;
+    // Agrupa el text en blocs molt grans (~12.000 caràcters = ~10 min d'àudio en 1 sola petició!).
+    // Nota: l'API Gemini TTS té un límit màxim de sortida d'~10 min per crida; un documental curt es fa en 1 sola crida,
+    // i un documental d'1 hora en només ~4-5 blocs sense bloquejar la reproducció!
+    const MAX_CHARS = 12000;
     const batches = [];
     let cur = [], curLen = 0;
     for (const s of missing) {
@@ -410,14 +420,12 @@ export class Narrator {
     }
     if (cur.length) batches.push(cur);
 
-    this.onstatus?.(`Generant la veu del documental en ${batches.length} ${batches.length === 1 ? 'sola petició' : 'blocs'} amb Gemini (${voiceName})…`);
-
-    for (let bi = 0; bi < batches.length; bi++) {
-      if (!this._canUseGemini()) break;
+    const runBatch = async (bi) => {
+      if (!this._canUseGemini()) return false;
       const batch = batches[bi];
       const combined = batch.join('\n\n');
       const res = await this._fetchGeminiAudio(combined, lang, voiceName);
-      if (!res?.b64) break;
+      if (!res?.b64) return false;
       const fullPcm = base64ToInt16(res.b64);
       const slices = slicePcmByTexts(fullPcm, res.sampleRate, batch);
       for (let i = 0; i < batch.length; i++) {
@@ -426,11 +434,31 @@ export class Narrator {
         this._cache.set(ck, clip);
         idbPutClip(ck, clip);
       }
-      if (batches.length > 1) {
-        this.onstatus?.(`✓ Veu generada (${bi + 1}/${batches.length}, model ${res.model}).`);
-      } else {
-        this.onstatus?.(`✓ Veu completa generada en 1 sola petició (${res.model}).`);
-      }
+      return res.model;
+    };
+
+    // Genera NOMÉS el primer bloc ara per començar a reproduir de seguida (sense esperar els altres!)
+    this.onstatus?.(batches.length === 1
+      ? `Generant la veu completa en 1 sola petició (${voiceName})…`
+      : `Generant bloc 1/${batches.length} d'àudio (${voiceName})…`);
+    const m0 = await runBatch(0);
+    if (!m0) return;
+    this.onstatus?.(batches.length === 1
+      ? `✓ Veu completa generada en 1 sola petició (${m0}).`
+      : `✓ Bloc 1/${batches.length} llest (${m0}). Reproduint mentre es genera la resta en segon pla…`);
+
+    // La resta de blocs (si n'hi ha) es generen en segon pla amb pausa entre crides per no saturar RPM
+    if (batches.length > 1) {
+      const bgToken = this._bgToken = Symbol();
+      (async () => {
+        for (let bi = 1; bi < batches.length; bi++) {
+          if (this._bgToken !== bgToken || !this._canUseGemini()) break;
+          await new Promise(res => setTimeout(res, 6000));
+          if (this._bgToken !== bgToken || !this._canUseGemini()) break;
+          const ok = await runBatch(bi);
+          if (!ok) break;
+        }
+      })();
     }
   }
 
