@@ -2,7 +2,51 @@
 // La clau només es desa al navegador de l'usuari (localStorage) i només s'envia a Google.
 // Atenció: al nivell gratuït, Google pot fer servir les dades enviades per millorar els seus productes.
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
-export const DEFAULT_MODEL = 'gemini-flash-latest';   // àlies de Google que apunta sempre al «flash» més nou
+export const DEFAULT_MODEL = 'gemini-3.5-flash';   // model «flash» per defecte (evita gemini-flash-latest amb alta demanda)
+
+// ---------- memòria cau per parts (IndexedDB) perquè un error a la part 4/5 no perdi les parts 1-3 ----------
+const CACHE_DB = 'cartograf_gemini_parts', CACHE_STORE = 'parts', CACHE_TTL = 7 * 24 * 3600e3;
+let _cacheDb = null;
+function openPartDb() {
+  return _cacheDb ||= new Promise((res, rej) => {
+    try {
+      const r = indexedDB.open(CACHE_DB, 1);
+      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(CACHE_STORE)) r.result.createObjectStore(CACHE_STORE, { keyPath: 'k' }); };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    } catch (e) { rej(e); }
+  });
+}
+async function partHash(s) {
+  try {
+    const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+    return Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('');
+  } catch {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+    return 'h' + (h >>> 0).toString(16) + '_' + s.length;
+  }
+}
+async function getCachedPart(k) {
+  try {
+    const db = await openPartDb();
+    return await new Promise(res => {
+      const r = db.transaction(CACHE_STORE, 'readonly').objectStore(CACHE_STORE).get(k);
+      r.onsuccess = () => res(r.result && Date.now() - (r.result.ts || 0) < CACHE_TTL ? r.result : null);
+      r.onerror = () => res(null);
+    });
+  } catch { return null; }
+}
+async function putCachedPart(k, val) {
+  try {
+    const db = await openPartDb();
+    await new Promise(res => {
+      const tx = db.transaction(CACHE_STORE, 'readwrite');
+      tx.objectStore(CACHE_STORE).put({ k, ...val, ts: Date.now() });
+      tx.oncomplete = tx.onerror = () => res();
+    });
+  } catch { /* res */ }
+}
 
 export const getKey = () => localStorage.getItem('gemini-key') || '';
 export const setKey = k => {
@@ -49,6 +93,14 @@ export async function listModels(key) {
  * aleshores no es pot forçar la sortida JSON i es demana per instruccions.
  */
 export async function runGemini(prompt, { key, model = DEFAULT_MODEL, search = false, maxOut = 65536, onProgress = () => {}, signal, image } = {}) {
+  const ckey = !image ? await partHash(prompt) : null;
+  if (ckey) {
+    const hit = await getCachedPart(ckey);
+    if (hit?.text) {
+      onProgress(hit.text.length);
+      return { text: hit.text, truncated: !!hit.truncated, model: hit.model || model, noSearch: !!hit.noSearch, cached: true };
+    }
+  }
   const parts = [{ text: prompt }];
   // imatge opcional (dataURL): Gemini la pot mirar
   const im = image && String(image).match(/^data:([^;]+);base64,(.*)$/);
@@ -104,6 +156,7 @@ export async function runGemini(prompt, { key, model = DEFAULT_MODEL, search = f
     }
   }
   if (!out.trim()) throw new Error(finish === 'SAFETY' ? 'Gemini ha bloquejat la resposta (filtre de seguretat).' : 'Gemini no ha retornat cap text' + (finish ? ` (${finish})` : '') + '.');
+  if (ckey && out.length > 40) await putCachedPart(ckey, { text: out, truncated: finish === 'MAX_TOKENS', model, noSearch });
   return { text: out, truncated: finish === 'MAX_TOKENS', model, noSearch };
 }
 
@@ -144,6 +197,11 @@ async function postWithQuota(model, body, key, signal) {
     tried.add(cur);
     const r = await post(cur, body, key, signal);
     if (r.ok) { r.usedModel = cur; return r; }
+    if ((r.status === 503 || r.status === 500 || r.status === 502 || r.status === 504) && attempt < 4) {
+      await new Promise(res => setTimeout(res, (attempt + 1) * 5000));
+      tried.delete(cur);
+      continue;
+    }
     if (r.status !== 429 && r.status !== 404 && r.status !== 400) { r.usedModel = cur; return r; }
     const q = await errInfo(r);
     if (r.status === 400 && !q.gone) { r.usedModel = cur; return r; }   // altres errors 400: ho decideix runGemini

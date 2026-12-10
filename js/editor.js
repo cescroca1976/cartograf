@@ -162,7 +162,12 @@ export class Editor {
   methodUI(pane) {
     const m = pane.querySelector('input[name=m]:checked').value;
     const box = pane.querySelector('#ed-method-ui');
-    const status = t => { pane.querySelector('#ed-status').innerHTML = t; };
+    const status = t => {
+      const el = pane.querySelector('#ed-status');
+      if (!el) return;
+      el.innerHTML = t;
+      try { el.scrollIntoView({ behavior: 'smooth', block: 'end' }); } catch { /* res */ }
+    };
     const text = () => pane.querySelector('#ed-text').value.trim();
     const lang = () => pane.querySelector('#ed-lang').value;
     const docMode = () => pane.querySelector('#ed-doc').checked;
@@ -206,7 +211,7 @@ export class Editor {
           ${hasKey ? '' : `<small class="note" style="margin:2px 0 0">Si ja l'havies desada, inicia sessió a <b>☁ Drive</b> i es carregarà sola.</small>`}</div>
         <p class="note" style="margin:4px 0">Aconsegueix-la gratis a <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (projecte sense facturació = no es cobra mai).
           La clau es guarda en aquest navegador i, si has iniciat sessió a <b>☁ Drive</b>, també al teu Google Drive: a qualsevol altre ordinador es carregarà sola quan hi iniciïs sessió. Al nivell gratuït Google pot utilitzar el text enviat per millorar els seus models.</p>
-        <div class="row"><label class="row" style="font-size:12px">Model <select id="ed-gmodel"><option>${esc(model0)}</option></select></label>
+        <div class="row"><label class="row" style="font-size:12px">Model <select id="ed-gmodel" style="background:#142338;color:#e9dfc6;border:1px solid rgba(233,223,198,.35);border-radius:6px;padding:3px 6px"><option>${esc(model0)}</option></select></label>
           <button class="btn small" id="ed-glist">Carrega models</button>
           <label class="row" style="font-size:12px;margin-left:auto" title="Gemini busca a Google les dates i dades que el text no diu"><input type="checkbox" id="ed-gsearch" ${(localStorage.getItem('gemini-search') ?? (docMode() ? '1' : '0')) === '1' ? 'checked' : ''}> Cerca a Google</label></div>
         <div class="row" style="margin-top:8px"><button class="btn small" id="ed-gstop" hidden>Atura</button><button class="btn primary" id="ed-ggo" style="margin-left:auto">Analitza amb Gemini</button></div>`;
