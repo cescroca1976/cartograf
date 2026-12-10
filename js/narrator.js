@@ -1,6 +1,6 @@
 // Narració: API neuronal de Gemini TTS (mateixa clau gratuïta de Gemini) amb veu masculina
-// per defecte (Orus), reproducció directa per Web Audio API (compatible amb Android TV/Chromecast),
-// i fallback automàtic a la Web Speech API del navegador si no hi ha clau o quota.
+// per defecte (Orus), reproducció nativa via Android AudioTrack a Chromecast (o Web Audio API al navegador),
+// i fallback automàtic a TextToSpeech natiu d'Android / Web Speech API si s'assoleix la quota.
 import { speechText } from './speechtext.js';
 import { getKey } from './analyzer/gemini.js';
 
@@ -20,7 +20,7 @@ const GEMINI_VOICES = [
   { id: 'Aoede',     label: 'Gemini · Aoede (femenina, càlida)' },
 ];
 
-/** Descodifica base64 PCM 16-bit LE mono (24 kHz) directament a Float32Array per a Web Audio API. */
+/** Descodifica base64 PCM 16-bit LE mono (24 kHz) a Float32Array per a Web Audio API. */
 function pcmBase64ToFloat32(b64) {
   const bin = atob(b64);
   const samples = Math.floor(bin.length / 2);
@@ -35,6 +35,23 @@ function pcmBase64ToFloat32(b64) {
   return out;
 }
 
+let _androidAudioSeq = 1;
+const _androidCallbacks = new Map();
+window.__androidAudioEvent = function (ev, id, progress) {
+  const cb = _androidCallbacks.get(id);
+  if (!cb) return;
+  if (ev === 'pcmStart' || ev === 'ttsStart') cb.onprogress?.(0, false);
+  else if (ev === 'pcmProgress') cb.onprogress?.(progress, true);
+  else if (ev === 'pcmEnd' || ev === 'ttsEnd') {
+    _androidCallbacks.delete(id);
+    cb.onprogress?.(1, true);
+    cb.resolve(true);
+  } else if (ev === 'pcmError' || ev === 'ttsError') {
+    _androidCallbacks.delete(id);
+    cb.resolve(false);
+  }
+};
+
 export class Narrator {
   constructor() {
     this.enabled = true;
@@ -46,7 +63,7 @@ export class Narrator {
     this._src = null;
     this._raf = null;
     this._abort = null;
-    this._cache = new Map();          // clau -> { pcm: Float32Array, rate: number } (màx. 40 clips)
+    this._cache = new Map();          // clau -> { b64, sampleRate } (màx. 40 clips)
     this._geminiDisabledUntil = 0;
     if (this.synth) {
       const load = () => { this.voices = this.synth.getVoices(); this.onvoices?.(this.voices); };
@@ -56,7 +73,7 @@ export class Narrator {
     window.addEventListener('cartograf:gemini-key', () => this.onvoices?.(this.voices));
   }
 
-  get available() { return !!this.synth || !!getKey(); }
+  get available() { return !!this.synth || !!getKey() || !!window.AndroidAudio; }
 
   _audioCtx() {
     if (!this._ctx) {
@@ -100,7 +117,6 @@ export class Narrator {
       }
     }
 
-    // Per defecte: si hi ha clau de Gemini disponible, utilitza la veu masculina Orus via API
     if (this._canUseGemini()) return gVoices[0];
 
     const cands = this.voices.filter(v => v.lang.toLowerCase().replace('_', '-').startsWith(short));
@@ -138,12 +154,10 @@ export class Narrator {
     return { voice: null, fallback: false };
   }
 
-  /** Genera i reprodueix un fragment amb l'API de Gemini TTS via Web Audio API. */
+  /** Genera i reprodueix un fragment amb l'API de Gemini TTS (Android AudioTrack o Web Audio API). */
   async _speakGemini(spoken, lang, voiceName, token, { onprogress } = {}) {
     const key = getKey();
     if (!key) return false;
-    const ctx = this._audioCtx();
-    if (!ctx) return false;
 
     const cacheKey = `${voiceName}|${lang}|${spoken}`;
     let clip = this._cache.get(cacheKey);
@@ -180,32 +194,33 @@ export class Narrator {
         if (!r.ok) {
           let errMsg = `HTTP ${r.status}`;
           try { errMsg = (await r.json()).error?.message || errMsg; } catch { /* res */ }
+          console.warn('Gemini TTS HTTP error:', r.status, errMsg);
           if (r.status === 429 || r.status === 403) {
             this._geminiDisabledUntil = Date.now() + 3 * 60 * 1000;
           }
-          this.onstatus?.(`Veu Gemini API (${r.status}): ${errMsg.slice(0, 120)}`);
+          this.onstatus?.(`Veu Gemini API (${r.status}): ${errMsg.slice(0, 110)}`);
           return false;
         }
         const j = await r.json();
         const parts = j.candidates?.[0]?.content?.parts || [];
         const inline = parts.map(p => p.inlineData || p.inline_data).find(d => d?.data);
         if (!inline?.data) {
+          console.warn('Gemini TTS: resposta sense inlineData');
           this.onstatus?.('Veu Gemini API no ha retornat àudio.');
           return false;
         }
         const mime = inline.mimeType || inline.mime_type || 'audio/L16;rate=24000';
         const rateMatch = String(mime).match(/rate=(\d+)/);
         const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
-        const pcm = pcmBase64ToFloat32(inline.data);
-        if (!pcm.length) return false;
 
-        clip = { pcm, sampleRate };
+        clip = { b64: inline.data, sampleRate };
         this._cache.set(cacheKey, clip);
         if (this._cache.size > 40) {
           this._cache.delete(this._cache.keys().next().value);
         }
       } catch (e) {
         if (e?.name === 'AbortError') return false;
+        console.warn('Gemini TTS network error:', e);
         this.onstatus?.('Error de xarxa amb Veu Gemini API: ' + (e?.message || e));
         return false;
       } finally {
@@ -214,10 +229,25 @@ export class Narrator {
     }
 
     if (this.token !== token) return false;
+
+    // 1a. Reproducció nativa directa via Android AudioTrack (Chromecast TV: sense bloquejos d'autoplay)
+    if (window.AndroidAudio?.playPcmBase64) {
+      return new Promise(resolve => {
+        const id = 'pcm_' + (_androidAudioSeq++);
+        _androidCallbacks.set(id, { resolve, onprogress });
+        window.AndroidAudio.playPcmBase64(id, clip.b64, clip.sampleRate, this.rate || 1);
+      });
+    }
+
+    // 1b. Navegadors web: reproducció directa per Web Audio API
+    const ctx = this._audioCtx();
+    if (!ctx) return false;
     try {
       if (ctx.state === 'suspended') await ctx.resume();
-      const buffer = ctx.createBuffer(1, clip.pcm.length, clip.sampleRate);
-      buffer.copyToChannel(clip.pcm, 0);
+      const pcm = pcmBase64ToFloat32(clip.b64);
+      if (!pcm.length) return false;
+      const buffer = ctx.createBuffer(1, pcm.length, clip.sampleRate);
+      buffer.copyToChannel(pcm, 0);
 
       return await new Promise(resolve => {
         const src = ctx.createBufferSource();
@@ -254,7 +284,7 @@ export class Narrator {
         this._raf = requestAnimationFrame(tick);
       });
     } catch (e) {
-      this.onstatus?.('Error reproduint àudio Gemini: ' + (e?.message || e));
+      console.warn('Web Audio error:', e);
       return false;
     }
   }
@@ -273,6 +303,16 @@ export class Narrator {
       if (ok || this.token !== token) return ok;
     }
 
+    // 2. Fallback natiu d'Android TV TextToSpeech (quan s'executa dins Cartògraf Lite al Chromecast)
+    if (window.AndroidAudio?.speakFallback) {
+      return new Promise(resolve => {
+        const id = 'tts_' + (_androidAudioSeq++);
+        _androidCallbacks.set(id, { resolve, onprogress });
+        window.AndroidAudio.speakFallback(id, spoken, LANGS[lang] || lang || 'ca-ES', this.rate || 1);
+      });
+    }
+
+    // 3. Fallback Web Speech API del navegador
     if (!this.synth) return false;
     await this.waitVoices();
     if (this.token !== token) return false;
@@ -319,11 +359,13 @@ export class Narrator {
   }
 
   pause() {
+    window.AndroidAudio?.pause?.();
     if (this._ctx && this._ctx.state === 'running') this._ctx.suspend().catch(() => {});
     this.synth?.pause();
   }
 
   resume() {
+    window.AndroidAudio?.resume?.();
     if (this._ctx && this._ctx.state === 'suspended') { this._ctx.resume().catch(() => {}); return; }
     this.synth?.resume();
   }
@@ -332,6 +374,9 @@ export class Narrator {
     this.token = null;
     try { this._abort?.abort(); } catch { /* res */ }
     this._abort = null;
+    window.AndroidAudio?.stop?.();
+    for (const [, cb] of _androidCallbacks) cb.resolve(false);
+    _androidCallbacks.clear();
     if (this._raf) { cancelAnimationFrame(this._raf); this._raf = null; }
     if (this._src) {
       try { this._src.onended = null; this._src.stop(); this._src.disconnect(); } catch { /* res */ }
