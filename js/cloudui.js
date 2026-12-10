@@ -33,6 +33,7 @@ async function syncSettings() {
     const local = getKey();
     if (!local && data.geminiKey) {
       localStorage.setItem('gemini-key', data.geminiKey);
+      window.dispatchEvent(new CustomEvent('cartograf:gemini-key', { detail: data.geminiKey }));
       if (document.querySelector('#ed-gkeynew')) window.app?.editor?.renderPane?.();   // l'editor passa a «clau desada»
       ctx.toast('✓ Clau de Gemini carregada del teu Google Drive.', 5000);
     } else if (local && data.geminiKey !== local) await cloud.saveSettings({ geminiKey: local });
