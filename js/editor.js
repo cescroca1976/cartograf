@@ -24,7 +24,8 @@ function openStoryDb() {
   });
 }
 async function storyCacheKey(text, lang, isDoc) {
-  const raw = `${lang}|${isDoc ? 1 : 0}|${text}`;
+  const normText = String(text || '').replace(/\s+/g, ' ').trim();
+  const raw = `${lang}|${isDoc ? 1 : 0}|${normText}`;
   try {
     const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
     return Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('');
@@ -42,17 +43,20 @@ async function getCachedStory(k) {
       r.onsuccess = () => res(r.result && Date.now() - (r.result.ts || 0) < STORY_TTL ? r.result.story : null);
       r.onerror = () => res(null);
     });
-  } catch { return null; }
+  } catch (e) { console.warn('getCachedStory error:', e); return null; }
 }
 async function putCachedStory(k, story) {
   try {
+    const clean = JSON.parse(JSON.stringify(story));
     const db = await openStoryDb();
     await new Promise(res => {
       const tx = db.transaction(STORY_STORE, 'readwrite');
-      tx.objectStore(STORY_STORE).put({ k, story: structuredClone(story), ts: Date.now() });
-      tx.oncomplete = tx.onerror = () => res();
+      tx.objectStore(STORY_STORE).put({ k, story: clean, ts: Date.now() });
+      tx.oncomplete = () => res();
+      tx.onerror = e => { console.warn('putCachedStory tx error:', e); res(); };
     });
-  } catch { /* res */ }
+    console.log('Història completa desada a memòria cau local (IndexedDB).');
+  } catch (e) { console.warn('putCachedStory error:', e); }
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -350,6 +354,8 @@ export class Editor {
           await putCachedStory(fullKey, finishedStory);
           this.loadStoryFn(finishedStory);
           saveLocal(this.story);
+          // Si Google Drive està connectat, desa automàticament la història completa a Drive
+          window.cartografCloud?.autoSave?.(this.story);
           const few = this.story.events.length < target ? ` ⚠ Gemini n'ha trobat menys dels ${target} que tocarien (5 per minut).` : '';
           status(`✓ ${this.story.events.length} esdeveniments i ${this.story.realms.length} regnes.` + few + (usedModel !== model ? ` (${esc(model)} ja havia gastat el límit gratuït d'avui: he fet servir ${esc(usedModel)}.)` : '') + (noSearch ? ' (La «Cerca a Google» no tenia quota gratuïta disponible: he analitzat el text sense cercar a internet.)' : '') + (truncated ? ' ⚠ La resposta s\'ha tallat pel límit de llargada: falten els últims esdeveniments (prova amb un tros del text cada vegada).' : '') +
             `<br><button class="btn small" id="ed-review">Revisa els esdeveniments →</button>`);

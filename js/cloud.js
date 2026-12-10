@@ -109,12 +109,13 @@ export const rootFolder = () => folder(ROOT_NAME);
 
 /** Puja (o substitueix, si passes `id`) un fitxer petit o mitjà. */
 async function upload(blob, meta, id) {
+  const m = { ...meta };
+  if (id) delete m.parents;
   const form = new FormData();
-  form.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
+  form.append('metadata', new Blob([JSON.stringify(m)], { type: 'application/json' }));
   form.append('file', blob);
   const url = id ? `${UPLOAD}/files/${id}?uploadType=multipart&fields=id,name,webViewLink`
     : `${UPLOAD}/files?uploadType=multipart&fields=id,name,webViewLink`;
-  if (id) delete meta.parents;
   const r = await call(url, { method: id ? 'PATCH' : 'POST', body: form });
   return r.json();
 }
