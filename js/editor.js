@@ -58,6 +58,21 @@ async function putCachedStory(k, story) {
     console.log('Història completa desada a memòria cau local (IndexedDB).');
   } catch (e) { console.warn('putCachedStory error:', e); }
 }
+async function listCachedStories() {
+  try {
+    const db = await openStoryDb();
+    const all = await new Promise(res => {
+      const r = db.transaction(STORY_STORE, 'readonly').objectStore(STORY_STORE).getAll();
+      r.onsuccess = () => res(r.result || []);
+      r.onerror = () => res([]);
+    });
+    const seen = new Set();
+    return all
+      .filter(x => x?.story?.events?.length && Date.now() - (x.ts || 0) < STORY_TTL)
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+      .filter(x => { const id = (x.story.title || '') + '|' + x.story.events.length; if (seen.has(id)) return false; seen.add(id); return true; });
+  } catch { return []; }
+}
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const SAMPLE = `La Segona Guerra Púnica
@@ -299,7 +314,7 @@ export class Editor {
         <div class="row"><label class="row" style="font-size:12px">Model <select id="ed-gmodel" style="background:#142338;color:#e9dfc6;border:1px solid rgba(233,223,198,.35);border-radius:6px;padding:3px 6px"><option>${esc(model0)}</option></select></label>
           <button class="btn small" id="ed-glist">Carrega models</button>
           <label class="row" style="font-size:12px;margin-left:auto" title="Gemini busca a Google les dates i dades que el text no diu"><input type="checkbox" id="ed-gsearch" ${(localStorage.getItem('gemini-search') ?? (docMode() ? '1' : '0')) === '1' ? 'checked' : ''}> Cerca a Google</label></div>
-        <div class="row" style="margin-top:8px"><button class="btn small" id="ed-gstop" hidden>Atura</button><button class="btn primary" id="ed-ggo" style="margin-left:auto">Analitza amb Gemini</button></div>`;
+        <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap"><button class="btn small" id="ed-gstop" hidden>Atura</button><button class="btn small" id="ed-gload" title="Recupera el vídeo ja processat (memòria local o Google Drive) i el reprodueix sense tornar a analitzar">▶ Carrega vídeo ja fet</button><button class="btn primary" id="ed-ggo" style="margin-left:auto">Analitza amb Gemini</button></div>`;
       const keyIn = box.querySelector('#ed-gkey'), sel = box.querySelector('#ed-gmodel');
       let maxOut = 65536, ctrl = null;
       // la clau no es mostra mai: el camp només serveix per escriure'n una de nova
@@ -326,6 +341,57 @@ export class Editor {
       if (getKey() && !localStorage.getItem('gemini-model')) loadModels();
       const stopBtn = box.querySelector('#ed-gstop');
       stopBtn.onclick = () => ctrl?.abort();
+      const openAndPlay = (storyObj, label = 'Documental recuperat') => {
+        if (this.doc?.images?.length && storyObj.doc?.images?.length) {
+          storyObj.doc.images.forEach((im, idx) => {
+            if (this.doc.images[idx]?.src) im.src = this.doc.images[idx].src;
+          });
+        }
+        this.loadStoryFn(storyObj);
+        saveLocal(this.story);
+        this.root.hidden = true;
+        const tEl = document.getElementById('toast');
+        if (tEl) { tEl.textContent = `✓ ${label} (${this.story.events.length} esdeveniments) — reproduint!`; tEl.hidden = false; setTimeout(() => { tEl.hidden = true; }, 5500); }
+        setTimeout(() => {
+          const ctl = window.app?.director?.active ? window.app.director : this.player;
+          if (ctl && !ctl.playing) ctl.play();
+        }, 450);
+      };
+      box.querySelector('#ed-gload').onclick = async () => {
+        status('Buscant el vídeo ja processat (memòria local i Google Drive)…');
+        const t = text();
+        const firstLine = (t.split(/\r?\n/).find(l => l.trim().length > 2) || '').trim();
+        let found = null;
+        if (t) {
+          const k = await storyCacheKey(t, lang(), docMode());
+          found = await getCachedStory(k);
+        }
+        if (!found && this.lastFileName) {
+          found = await getCachedStory('file:' + this.lastFileName.toLowerCase().trim());
+        }
+        if (!found && window.cartografCloud?.findSavedStory) {
+          found = await window.cartografCloud.findSavedStory(this.lastFileName || '', firstLine, msg => status(esc(msg)));
+        }
+        if (found?.events?.length) {
+          openAndPlay(found, 'Vídeo ja processat carregat');
+          return;
+        }
+        // Si no hi ha coincidència exacta, mostra tots els vídeos ja processats locals (o obre el panell de Drive)
+        const locals = await listCachedStories();
+        if (locals.length) {
+          status('Tria un vídeo ja processat de la memòria local:<div id="ed-cached-list" style="display:flex;flex-direction:column;gap:5px;margin-top:6px">' +
+            locals.map((x, i) => `<button class="btn small" data-ci="${i}" style="text-align:left">▶ ${esc(x.story.title || 'Història sense títol')} (${x.story.events.length} esdev.)</button>`).join('') +
+            '</div>');
+          pane.querySelectorAll('#ed-cached-list [data-ci]').forEach(b => {
+            b.onclick = () => openAndPlay(locals[+b.dataset.ci].story, 'Vídeo carregat de memòria local');
+          });
+        } else if (window.cartografCloud?.openPanel) {
+          status('No s\'ha trobat cap vídeo desat en local. Obrint <b>☁ Drive</b> perquè triïs el teu documental desat…');
+          window.cartografCloud.openPanel();
+        } else {
+          status('Encara no hi ha cap vídeo processat desat. Prem «Analitza amb Gemini» el primer cop.');
+        }
+      };
       box.querySelector('#ed-ggo').onclick = async () => {
         if (!text()) return status('Primer enganxa un text.');
         const key = curKey(); if (!key) return status('Primer enganxa la clau de Gemini.');
