@@ -121,18 +121,86 @@ async function artic(q, limit = 25) {
   });
 }
 
-/** Cerca general (per veu o escrita): Openverse + Art Institute of Chicago + Wikimedia, barrejades, fins a n. */
-export async function searchWeb(q, n = 50, onPartial) {
-  const lists = [[], [], []];
+/** Enriqueix una cerca curta (p. ex. «Atila») amb el context històric del document / personatge. */
+function enrichQueryWithContext(q, story) {
+  const s = story || window.app?.player?.story || null;
+  const qf = fold(q);
+  const qToks = keyTokens(q);
+  // 1. Si coincideix amb algun personatge de la història, aprofita el seu nom de Wikipedia i rol
+  let matchedPerson = null;
+  if (s?.people?.length && qToks.length) {
+    matchedPerson = s.people.find(p => {
+      const names = [p.name, p.wiki, ...(p.aliases || [])].filter(Boolean).map(fold);
+      return names.some(nm => nm === qf || qToks.every(t => nm.includes(stem(t))) || (nm.length >= 4 && qf.includes(nm)));
+    }) || null;
+  }
+  const baseQuery = matchedPerson?.wiki
+    ? `${matchedPerson.wiki}${matchedPerson.role ? ' ' + matchedPerson.role.split(/[,.]/)[0] : ''}`
+    : q;
+
+  // 2. Context històric de l'escena o de la història (si la cerca és curta, 1-2 paraules)
+  let ctxWords = '';
+  if (qToks.length <= 2 && !matchedPerson?.role && s) {
+    const titleToks = keyTokens(s.title || '').slice(0, 3);
+    const ev = window.app?.director?.active && window.app.director.lastEvent != null
+      ? s.events?.[window.app.director.lastEvent]
+      : (window.app?.player?.lastShown >= 0 ? s.events?.[window.app.player.lastShown] : null);
+    const evYear = ev?.year ?? s.start;
+    const eraHint = typeof evYear === 'number' && Math.abs(evYear) < 1950
+      ? (evYear < 0 ? 'ancient' : evYear < 1500 ? 'medieval historical' : 'historical')
+      : 'historical';
+    ctxWords = [eraHint, ...titleToks].filter(Boolean).join(' ');
+  }
+  return {
+    person: matchedPerson,
+    artQuery: `${baseQuery} ${ARTSY}`.trim(),
+    webQuery: `${baseQuery} ${ctxWords || 'historical painting portrait'}`.trim(),
+    strictKeys: keyTokens(matchedPerson ? `${q} ${matchedPerson.wiki || ''} ${matchedPerson.name || ''}` : q),
+  };
+}
+
+/** Cerca general (per veu o escrita) enriquida amb el context de la història:
+ *  prioritza Wikidata (P180), Wikimedia Commons (obres històriques), Art Institute of Chicago i Openverse. */
+export async function searchWeb(q, n = 50, onPartial, story = null) {
+  const ctx = enrichQueryWithContext(q, story);
+  const lists = [[], [], [], []];
   const merge = () => {
     const out = [], seen = new Set();
-    for (let i = 0; out.length < n && i < 60; i++) for (const l of lists) { const c = l[i]; if (c && !seen.has(c.src)) { seen.add(c.src); out.push(c); } }
+    for (let i = 0; out.length < n && i < 60; i++) {
+      for (const l of lists) {
+        const c = l[i];
+        if (c && !seen.has(c.src)) { seen.add(c.src); out.push(c); }
+      }
+    }
     return out.slice(0, n);
   };
-  await Promise.all([
-    openverse(q).then(l => { lists[0] = l; onPartial?.(merge()); }),
-    artic(q).then(l => { lists[1] = l; onPartial?.(merge()); }),
-    commons(q, 40).then(l => { lists[2] = l; onPartial?.(merge()); }),
-  ].map(p => p.catch(() => {})));
+
+  const tasks = [
+    // 0: Wikidata «representa» (P180) — precisió màxima per a personatges històrics com Àtila
+    (async () => {
+      const qid = await qidOf(ctx.person || { name: q, wiki: ctx.person?.wiki });
+      if (qid) {
+        lists[0] = await commons(`haswbstatement:P180=${qid}`, 40);
+        onPartial?.(merge());
+      }
+    })(),
+    // 1: Wikimedia Commons amb filtre artístic/històric + context
+    commons(ctx.artQuery, 40).then(l => {
+      lists[1] = l.filter(c => hasKey(ctx.strictKeys, c.file + ' ' + c.title + ' ' + (c.desc || '')));
+      onPartial?.(merge());
+    }),
+    // 2: Art Institute of Chicago (obres d'art reals)
+    artic(ctx.person?.wiki || q, 25).then(l => {
+      lists[2] = l;
+      onPartial?.(merge());
+    }),
+    // 3: Openverse amb context històric (evita fotos aleatòries modernes de Flickr)
+    openverse(ctx.webQuery, 2).then(l => {
+      lists[3] = l.filter(c => hasKey(ctx.strictKeys, c.title + ' ' + (c.credit || '')));
+      onPartial?.(merge());
+    }),
+  ];
+
+  await Promise.all(tasks.map(p => p.catch(() => {})));
   return merge();
 }

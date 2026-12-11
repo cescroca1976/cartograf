@@ -101,7 +101,15 @@ body.no-images .dock, body.no-images .callout-img-wrap { display: none !importan
 
 /* ---------- any gran i controls del mapa ---------- */
 .map-controls-right { position: absolute; right: 16px; bottom: 116px; z-index: 18; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
-.year-display { font: 600 clamp(40px, 4.4vw, 64px)/.95 var(--serif); color: #fff; font-variant-numeric: lining-nums; text-shadow: 0 4px 20px rgba(0, 0, 0, .85), 0 0 2px rgba(0, 0, 0, .9); letter-spacing: .02em; pointer-events: none; white-space: nowrap; }
+.year-display { font: 600 clamp(40px, 4.4vw, 64px)/.95 var(--serif); color: #fff; font-variant-numeric: lining-nums; text-shadow: 0 4px 20px rgba(0, 0, 0, .85), 0 0 2px rgba(0, 0, 0, .9); letter-spacing: .02em; pointer-events: auto; cursor: pointer; white-space: nowrap; transition: color .2s; }
+.year-display:hover { color: var(--gold); }
+.year-display:empty { min-height: 28px; min-width: 60px; opacity: .35; }
+.year-display:empty::after { content: '+ any'; font: 500 13px/1 var(--sans); color: var(--ink-muted); letter-spacing: 0; text-shadow: none; }
+.year-editor { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 10px; margin-bottom: 4px; }
+.year-editor[hidden] { display: none; }
+.year-editor input { width: 120px; background: rgba(8, 12, 20, .85); color: var(--ink); border: 1px solid rgba(255, 215, 150, .35); border-radius: 6px; padding: 4px 8px; font-size: 13px; }
+.year-editor button { background: rgba(255, 255, 255, .1); color: var(--ink); border: 1px solid rgba(255, 215, 150, .3); border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer; }
+.year-editor button:hover { background: var(--glass-hover); color: var(--gold); }
 .map-btn-stack { display: flex; flex-direction: column; overflow: hidden; border-radius: 10px; }
 .map-btn-stack button { width: 34px; height: 32px; background: transparent; border: none; border-bottom: 1px solid var(--glass-border); color: var(--ink); font-size: 13px; font-weight: 600; cursor: pointer; }
 .map-btn-stack button:last-child { border-bottom: none; }
@@ -240,8 +248,10 @@ body.no-sprites .scene-sprite, body.no-sprites .mover { display: none; }
 .u-twinkle { animation: pulseSoft 1.2s infinite; }
 
 /* ---------- títols de capítol i subtítols ---------- */
-.chapter { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); z-index: 15; pointer-events: none; text-align: center; max-width: min(900px, 70vw);
-  font: 600 clamp(28px, 3.6vw, 52px)/1.1 var(--serif); color: #fff; text-shadow: 0 2px 30px rgba(0, 0, 0, .8); animation: chapterIn 4.5s ease forwards; }
+.chapter { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); z-index: 22; pointer-events: none; text-align: center; max-width: min(780px, 60vw);
+  background: rgba(8, 12, 20, .72); backdrop-filter: blur(8px); padding: 12px 24px; border-radius: 14px; border: 1px solid rgba(255, 215, 150, .25);
+  font: 600 clamp(26px, 3.2vw, 46px)/1.12 var(--serif); color: #fff; text-shadow: 0 2px 24px rgba(0, 0, 0, .8); animation: chapterIn 4.5s ease forwards; }
+body.doc .chapter { left: 72%; top: 38%; max-width: min(560px, 46vw); }
 @keyframes chapterIn { 0% { opacity: 0; transform: translate(-50%, -40%); } 15%, 75% { opacity: 1; transform: translate(-50%, -50%); } 100% { opacity: 0; } }
 .subtitles { position: absolute; left: 50%; transform: translateX(-50%); bottom: 112px; width: min(760px, 60vw); text-align: center; z-index: 19; pointer-events: none;
   background: rgba(8, 12, 18, .84); border: 1px solid rgba(255, 215, 150, .24); backdrop-filter: blur(8px); padding: 9px 18px; border-radius: 10px; font: 500 15px/1.45 var(--sans); color: #fffaf0; }

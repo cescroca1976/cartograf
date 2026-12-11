@@ -203,16 +203,12 @@ export class DocDirector {
   async run() {
     const token = this.token = Symbol();
     const blocks = this.story.doc.blocks;
-    // Pre-genera tot el text del documental en 1 sola crida TTS (o grans blocs) per estalviar quota
+    // Pre-genera tot el text del documental en grans blocs (sense llegir l'any en veu alta)
     if (this.narrator.enabled && this.narrator.prepareTexts) {
       const allTexts = [];
       for (let b = this.bi; b < blocks.length; b++) {
         const s0 = (b === this.bi) ? this.si : 0;
         for (let s = s0; s < (this.sent[b]?.length || 0); s++) {
-          const key = b + ':' + s;
-          for (const ei of this.evAt.get(key) || []) {
-            allTexts.push(yearPhrase(this.story.events[ei], this.story.lang));
-          }
           allTexts.push(this.sent[b][s]);
         }
       }
@@ -226,17 +222,16 @@ export class DocDirector {
       while (this.si < this.sent[b].length) {
         if (this.token !== token) return;
         const s = this.si, key = b + ':' + s;
-        // 1) escenes d'aquesta frase: la càmera vola cap al lloc mentre la veu en diu l'any;
-        //    la frase no comença fins que la càmera hi ha arribat
+        // 1) escenes d'aquesta frase: la càmera vola cap al lloc (l'any es mostra a la dreta sense dir-lo de veu)
         const staged = [];
         for (const ei of this.evAt.get(key) || []) {
           const ev = this.story.events[ei];
           const st = this.player.stageEvent(ei);
           this.lastEvent = ei;
-          await Promise.all([this.say(yearPhrase(ev, this.story.lang), token), st.arrived]);
+          await st.arrived;
           if (this.token !== token) return;
           staged.push({ ev, st });
-          await wait(200);
+          await wait(120);
         }
         if (this.imgAt.has(key)) { const k = this.imgAt.get(key); this.ui.onDocImage?.(k < 0 ? null : this.story.doc.images[k]); }
         const sentence = this.sent[b][s];

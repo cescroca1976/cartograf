@@ -84,9 +84,27 @@ ui.onStory = (story) => {
   fillVoices();
 };
 
+function currentActiveEvent() {
+  const s = player?.story;
+  if (!s?.events?.length) return null;
+  if (director?.active && director.lastEvent != null) return s.events[director.lastEvent] || null;
+  if (player.lastShown != null && player.lastShown >= 0) return s.events[player.lastShown] || null;
+  return null;
+}
+
+function renderYearDisplay(t) {
+  const s = player?.story;
+  if (!s) return;
+  const ev = currentActiveEvent();
+  const el = $('#year');
+  if (ev?.hideYear) { el.textContent = ''; return; }
+  if (ev?.displayYear) { el.textContent = ev.displayYear; return; }
+  el.textContent = formatYear(t, s.lang);
+}
+
 ui.onTime = (t) => {
   const s = player.story;
-  $('#year').textContent = formatYear(t, s.lang);
+  renderYearDisplay(t);
   if (director?.active) return;
   setEra(t);
   const k = (t - s.start) / (s.end - s.start);
@@ -289,6 +307,58 @@ function wireControls() {
   $('#sel-voice').onchange = e => narrator.setVoice(e.target.value);
   narrator.onvoices = fillVoices;
   narrator.onstatus = msg => toast(msg);
+
+  // Editar o esborrar l'any que surt a la dreta en clicar-hi a sobre
+  const yearEl = $('#year');
+  if (yearEl) {
+    yearEl.title = 'Clica per editar o esborrar l\'any d\'aquesta escena';
+    const yEd = document.createElement('div');
+    yEd.className = 'year-editor glass';
+    yEd.hidden = true;
+    yEd.innerHTML = `<input id="ye-in" type="text" placeholder="Ex: 1229, -218…"><button id="ye-ok" title="Desa l'any">✓</button><button id="ye-del" title="Esborra l'any d'aquesta escena">🗑</button><button id="ye-x" title="Cancel·la">✕</button>`;
+    yearEl.parentElement.insertBefore(yEd, yearEl);
+    const yIn = yEd.querySelector('#ye-in');
+    const closeYEd = () => { yEd.hidden = true; };
+    const applyYear = (val, hide = false) => {
+      const ev = currentActiveEvent();
+      if (ev) {
+        if (hide || !val.trim()) {
+          ev.hideYear = true;
+          delete ev.displayYear;
+        } else {
+          ev.hideYear = false;
+          const num = val.trim().match(/^-?\d{1,4}$/);
+          if (num) { ev.year = Number(num[0]); delete ev.displayYear; player.t = ev.year; }
+          else { ev.displayYear = val.trim(); }
+        }
+        if (player?.story) {
+          countEdit(player.story, 'text');
+          saveEdited(editKey(player.story, storySrc), player.story);
+          updateEditCount();
+        }
+      } else {
+        yearEl.textContent = hide ? '' : val.trim();
+      }
+      renderYearDisplay(player?.t ?? 0);
+      closeYEd();
+    };
+    yearEl.onclick = () => {
+      if (!yEd.hidden) return closeYEd();
+      if (ctl()?.playing) ctl().pause();
+      const ev = currentActiveEvent();
+      yIn.value = ev?.hideYear ? '' : (ev?.displayYear || (ev ? String(Math.round(ev.year)) : yearEl.textContent.trim()));
+      yEd.hidden = false;
+      yIn.focus();
+      yIn.select();
+    };
+    yEd.querySelector('#ye-ok').onclick = () => applyYear(yIn.value, false);
+    yEd.querySelector('#ye-del').onclick = () => applyYear('', true);
+    yEd.querySelector('#ye-x').onclick = closeYEd;
+    yIn.onkeydown = e => {
+      if (e.key === 'Enter') { e.preventDefault(); applyYear(yIn.value, false); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeYEd(); }
+    };
+  }
 
   // línia de temps: clic, arrossegar i informació en passar per sobre
   const tl = $('#timeline');
