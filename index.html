@@ -61,8 +61,8 @@
   <!-- canvi d'imatge: 10 opcions d'internet (Wikimedia) o una del teu ordinador -->
   <div id="img-pick" class="img-pick glass" hidden>
     <div class="ip-head">
-      <b>Canvia la imatge</b>
-      <input id="ip-q" type="search" placeholder="Què vols buscar…" title="Escriu i prem Enter per buscar a tot internet">
+      <b>Paraula clau:</b>
+      <input id="ip-q" type="search" placeholder="Edita la paraula clau a buscar…" title="Escriu o edita la paraula clau i prem Enter per buscar" style="flex:1;min-width:200px">
       <button id="ip-search" title="50 propostes de Wikimedia amb aquestes paraules (obres antigues)">🔎 Wikimedia</button>
       <button id="ip-web" title="Cerca general a internet: Google Imatges (si configurat), museus, Openverse i Wikimedia (Enter)">🌐 Tot internet</button>
       <button id="ip-gapi" title="Resultats directes de l'API oficial de Google Imatges (Custom Search)">🔍 Google Imatges</button>
@@ -71,6 +71,12 @@
       <button id="ip-local" title="Tria una imatge del teu ordinador">📁 Del meu ordinador</button>
       <button id="ip-drive" title="Tria una imatge del teu Google Drive">☁ Del meu Drive</button>
       <button id="ip-close" title="Tanca sense canviar res (Esc)">Tanca</button>
+    </div>
+    <div id="ip-ctxbar" style="display:flex;align-items:center;gap:10px;padding:4px 12px 6px;font-size:12px;color:#d6cbb5;border-bottom:1px solid rgba(255,215,150,.15);flex-wrap:wrap">
+      <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap"><input type="checkbox" id="ip-ctx-on" checked> Usar context del text</label>
+      <span style="opacity:.8">Cerca real:</span>
+      <strong id="ip-ctx-preview" style="color:#f5c84c;flex:1;min-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></strong>
+      <button id="ip-ctx-edit" style="background:rgba(255,255,255,.08);color:#e9dfc6;border:1px solid rgba(255,215,150,.3);border-radius:6px;padding:2px 8px;font-size:11.5px;cursor:pointer" title="Copia aquesta cerca completa a la caixa per editar-la lliurement">✎ Edita la cerca completa</button>
     </div>
     <div class="ip-main">
       <div class="ip-list" tabindex="0"></div>

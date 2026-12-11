@@ -1,6 +1,6 @@
 import { loadGeo, geo } from './geo.js';
 import { identifyImage, sha1Of } from './identify.js';
-import { searchOptions, searchWeb, searchGoogleImages, hasGoogleCse, subjectOf } from './picker.js';
+import { searchOptions, searchWeb, searchGoogleImages, hasGoogleCse, buildContextualQuery, subjectOf } from './picker.js';
 import { Viewer } from './viewer.js';
 import { loadEdited, saveEdited, dropEdited, editKey, countEdit, editSummary, editTotal, readImageFile } from './edits.js';
 import { HistoryMap } from './map.js';
@@ -585,9 +585,16 @@ function wireEdits() {
     });
     showSel();
   };
-  // mode 'wiki': 50 propostes de Wikimedia amb la paraula clau; 'web': cerca general (per veu o «Tot internet»)
+  const useCtx = () => ($('#ip-ctx-on')?.checked ?? true);
+  const refreshCtxPreview = () => {
+    const q = $('#ip-q')?.value.trim() || '';
+    const el = $('#ip-ctx-preview');
+    if (el) el.textContent = q ? buildContextualQuery(q, player?.story, useCtx()) : '—';
+  };
+  // mode 'wiki': 50 propostes de Wikimedia; 'web': cerca general; 'google': API oficial Google Imatges
   const runSearch = async (mode = 'wiki', { fs = false } = {}) => {
     const id = ++searchId, q = $('#ip-q').value.trim();
+    refreshCtxPreview();
     const cur = { ...target, isCurrent: true, title: target.capText?.title || target.title || 'Imatge actual', credit: target.credit || '' };
     opts = [cur]; sel = 0; render();
     if (!q) return;
@@ -598,13 +605,14 @@ function wireEdits() {
       if (fs && !jumped && part.length) { jumped = true; sel = 1; showSel(); if (!isFs()) enterFs(); }
       list.insertAdjacentHTML('beforeend', '<div class="ip-msg">Buscant…</div>');
     };
-    list.insertAdjacentHTML('beforeend', `<div class="ip-msg">${mode === 'google' ? 'Buscant a Google Imatges (API oficial)…' : mode === 'web' ? 'Buscant a internet (Google, museus, Openverse i Wikimedia)…' : 'Buscant a Wikimedia…'}</div>`);
+    const effectiveQ = mode === 'wiki' ? q : buildContextualQuery(q, player.story, useCtx());
+    list.insertAdjacentHTML('beforeend', `<div class="ip-msg">${mode === 'google' ? `Buscant a Google Imatges: «${escapeHtml(effectiveQ)}»…` : mode === 'web' ? `Buscant a internet: «${escapeHtml(effectiveQ)}»…` : `Buscant a Wikimedia: «${escapeHtml(q)}»…`}</div>`);
     let found = [];
     try {
       found = mode === 'google'
-        ? await searchGoogleImages(q, 20, onPart, player.story)
+        ? await searchGoogleImages(q, 20, onPart, player.story, useCtx())
         : mode === 'web'
-          ? await searchWeb(q, 50, onPart, player.story)
+          ? await searchWeb(q, 50, onPart, player.story, useCtx())
           : await searchOptions(target, player.story, q, 50, onPart);
     } catch (e) {
       if (id !== searchId) return;
@@ -745,8 +753,23 @@ function wireEdits() {
     }
     runSearch('google');
   };
-  $('#ip-google').onclick = () => open('https://www.google.com/search?tbm=isch&q=' + encodeURIComponent($('#ip-q').value.trim()), '_blank');
-  $('#ip-q').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); runSearch('web'); list.focus(); } };
+  $('#ip-google').onclick = () => {
+    const q = buildContextualQuery($('#ip-q').value.trim(), player.story, useCtx());
+    open('https://www.google.com/search?tbm=isch&q=' + encodeURIComponent(q), '_blank');
+  };
+  $('#ip-q').oninput = refreshCtxPreview;
+  if ($('#ip-ctx-on')) $('#ip-ctx-on').onchange = refreshCtxPreview;
+  if ($('#ip-ctx-edit')) $('#ip-ctx-edit').onclick = () => {
+    const full = $('#ip-ctx-preview')?.textContent?.trim();
+    if (full && full !== '—') {
+      $('#ip-q').value = full;
+      if ($('#ip-ctx-on')) $('#ip-ctx-on').checked = false;
+      refreshCtxPreview();
+      $('#ip-q').focus();
+      $('#ip-q').select();
+    }
+  };
+  $('#ip-q').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); runSearch(hasGoogleCse() ? 'google' : 'web'); list.focus(); } };
   // 🎤 cerca per veu: el reconeixement de veu del navegador (gratuït) i després cerca general a internet
   $('#ip-voice').onclick = () => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;

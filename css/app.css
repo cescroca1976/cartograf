@@ -423,7 +423,7 @@ body.doc #settings { left: auto; right: 16px; top: 112px; }
 /* editor d'imatges a pantalla completa */
 .ip-fsonly { display: none !important; }
 .img-pick.fs { position: fixed; inset: 0; width: auto; border-radius: 0; background: #05080e; z-index: 60; }
-.img-pick.fs .ip-head, .img-pick.fs .ip-foot, .img-pick.fs .ip-list { display: none; }
+.img-pick.fs .ip-head, .img-pick.fs #ip-ctxbar, .img-pick.fs .ip-foot, .img-pick.fs .ip-list { display: none; }
 .img-pick.fs .ip-main { grid-template-columns: 1fr; }
 .img-pick.fs .ip-zoombar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2; background: rgba(8, 12, 20, .82); border: 1px solid rgba(255, 215, 150, .3); border-radius: 12px; padding: 8px 10px; max-width: calc(100vw - 32px); backdrop-filter: blur(6px); }
 .img-pick.fs .ip-fsonly { display: inline-flex !important; }

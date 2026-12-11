@@ -163,12 +163,9 @@ async function googleImages(q, pages = 2) {
 }
 
 /** Cerca directa a l'API oficial de Google Custom Search (Imatges) amb context històric. */
-export async function searchGoogleImages(q, n = 20, onPartial, story = null) {
-  const ctx = enrichQueryWithContext(q, story);
-  const query = ctx.person?.wiki
-    ? `${ctx.person.wiki}${ctx.person.role ? ' ' + ctx.person.role.split(/[,.]/)[0] : ''}`
-    : (ctx.webQuery || q);
-  const res = await googleImages(query, Math.min(3, Math.ceil(n / 10)));
+export async function searchGoogleImages(q, n = 20, onPartial, story = null, useContext = true) {
+  const ctx = enrichQueryWithContext(q, story, useContext);
+  const res = await googleImages(ctx.googleQuery || q, Math.min(3, Math.ceil(n / 10)));
   onPartial?.(res.slice(0, n));
   return res.slice(0, n);
 }
@@ -190,11 +187,31 @@ async function metMuseum(q, limit = 14) {
   }));
 }
 
-/** Enriqueix una cerca curta (p. ex. «Atila») amb el context històric del document / personatge. */
-function enrichQueryWithContext(q, story) {
+/** Extreu termes històrics / noms propis rellevants d'un fragment de text (sense repetir els de `used`). */
+function contextWordsFromText(txt, used, max = 3) {
+  if (!txt) return [];
+  const out = [];
+  // Prioritza noms propis (majúscules) i topònims/conceptes del paràgraf actual
+  const re = /\p{Lu}[\p{L}·'’-]{2,}(?:\s+(?:de |del |d'|la |el |les |els )?\p{Lu}[\p{L}·'’-]{2,})*/gu;
+  for (const m of String(txt).matchAll(re)) {
+    const phrase = m[0].trim();
+    const toks = keyTokens(phrase);
+    if (!toks.length || toks.every(t => used.has(stem(t)))) continue;
+    toks.forEach(t => used.add(stem(t)));
+    out.push(phrase);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Enriqueix una cerca (p. ex. «Atila») amb el context real del text/escena del documental. */
+export function enrichQueryWithContext(q, story, useContext = true) {
   const s = story || window.app?.player?.story || null;
-  const qf = fold(q);
-  const qToks = keyTokens(q);
+  const qClean = String(q || '').trim();
+  const qf = fold(qClean);
+  const qToks = keyTokens(qClean);
+  const used = new Set(qToks.map(stem));
+
   // 1. Si coincideix amb algun personatge de la història, aprofita el seu nom de Wikipedia i rol
   let matchedPerson = null;
   if (s?.people?.length && qToks.length) {
@@ -203,35 +220,77 @@ function enrichQueryWithContext(q, story) {
       return names.some(nm => nm === qf || qToks.every(t => nm.includes(stem(t))) || (nm.length >= 4 && qf.includes(nm)));
     }) || null;
   }
-  const baseQuery = matchedPerson?.wiki
-    ? `${matchedPerson.wiki}${matchedPerson.role ? ' ' + matchedPerson.role.split(/[,.]/)[0] : ''}`
-    : q;
 
-  // 2. Context històric de l'escena o de la història (si la cerca és curta, 1-2 paraules)
-  let ctxWords = '';
-  if (qToks.length <= 2 && !matchedPerson?.role && s) {
-    const titleToks = keyTokens(s.title || '').slice(0, 3);
-    const ev = window.app?.director?.active && window.app.director.lastEvent != null
-      ? s.events?.[window.app.director.lastEvent]
-      : (window.app?.player?.lastShown >= 0 ? s.events?.[window.app.player.lastShown] : null);
-    const evYear = ev?.year ?? s.start;
-    const eraHint = typeof evYear === 'number' && Math.abs(evYear) < 1950
-      ? (evYear < 0 ? 'ancient' : evYear < 1500 ? 'medieval historical' : 'historical')
-      : 'historical';
-    ctxWords = [eraHint, ...titleToks].filter(Boolean).join(' ');
+  if (!useContext) {
+    return {
+      person: matchedPerson,
+      artQuery: `${qClean} ${ARTSY}`.trim(),
+      webQuery: qClean,
+      googleQuery: qClean,
+      strictKeys: keyTokens(qClean),
+    };
   }
+
+  const baseQuery = matchedPerson?.wiki && !qf.includes(fold(matchedPerson.wiki))
+    ? `${qClean} ${matchedPerson.wiki}${matchedPerson.role ? ' ' + matchedPerson.role.split(/[,.]/)[0] : ''}`
+    : (matchedPerson?.role && !qf.includes(fold(matchedPerson.role.split(/[,.]/)[0]))
+      ? `${qClean} ${matchedPerson.role.split(/[,.]/)[0]}`
+      : qClean);
+  keyTokens(baseQuery).forEach(t => used.add(stem(t)));
+
+  // 2. Context del paràgraf/escena actual + títol de la història + època
+  const dir = window.app?.director;
+  const pl = window.app?.player;
+  const ev = dir?.active && dir.lastEvent != null
+    ? s?.events?.[dir.lastEvent]
+    : (pl?.lastShown >= 0 ? s?.events?.[pl.lastShown] : null);
+  const curBlockText = dir?.active ? (s?.doc?.blocks?.[dir.bi]?.text || '') : (ev?.text || '');
+
+  const ctxParts = [];
+  // Llocs de l'escena actual
+  for (const place of ev?.places || []) {
+    const nm = String(place?.name || '').replace(/\s*\(.*\)$/, '').trim();
+    const toks = keyTokens(nm);
+    if (nm && toks.length && !toks.every(t => used.has(stem(t)))) {
+      toks.forEach(t => used.add(stem(t)));
+      ctxParts.push(nm);
+      if (ctxParts.length >= 1) break;
+    }
+  }
+  // Noms propis / context del paràgraf actual i del títol de la història
+  if (ctxParts.length < 2) {
+    ctxParts.push(...contextWordsFromText(curBlockText, used, 2 - ctxParts.length));
+  }
+  if (ctxParts.length < 2 && s?.title) {
+    ctxParts.push(...contextWordsFromText(s.title, used, 2 - ctxParts.length));
+  }
+  // Època/any si és històric
+  const evYear = ev?.year ?? s?.start;
+  if (typeof evYear === 'number' && Number.isFinite(evYear) && Math.abs(evYear) < 1950) {
+    const century = evYear < 0 ? 'antiguitat' : evYear < 1500 ? 'edat mitjana' : 'història';
+    if (!used.has(stem(century))) ctxParts.push(century);
+  }
+
+  const extra = ctxParts.slice(0, 3).join(' ');
+  const googleQuery = `${baseQuery}${extra ? ' ' + extra : ''}`.replace(/\s+/g, ' ').trim();
   return {
     person: matchedPerson,
-    artQuery: `${baseQuery} ${ARTSY}`.trim(),
-    webQuery: `${baseQuery} ${ctxWords || 'historical painting portrait'}`.trim(),
-    strictKeys: keyTokens(matchedPerson ? `${q} ${matchedPerson.wiki || ''} ${matchedPerson.name || ''}` : q),
+    artQuery: `${matchedPerson?.wiki || qClean} ${ARTSY}`.trim(),
+    webQuery: googleQuery,
+    googleQuery,
+    strictKeys: keyTokens(matchedPerson ? `${qClean} ${matchedPerson.wiki || ''} ${matchedPerson.name || ''}` : qClean),
   };
+}
+
+/** Retorna la cerca final amb context del text que s'enviarà a Google Imatges / Tot internet. */
+export function buildContextualQuery(q, story, useContext = true) {
+  return enrichQueryWithContext(q, story, useContext).googleQuery;
 }
 
 /** Cerca general (per veu o escrita) enriquida amb el context de la història:
  *  prioritza Wikidata (P180), Wikimedia Commons (obres històriques), Art Institute of Chicago i Openverse. */
-export async function searchWeb(q, n = 50, onPartial, story = null) {
-  const ctx = enrichQueryWithContext(q, story);
+export async function searchWeb(q, n = 50, onPartial, story = null, useContext = true) {
+  const ctx = enrichQueryWithContext(q, story, useContext);
   const lists = [[], [], [], [], [], []];
   const merge = () => {
     const out = [], seen = new Set();
