@@ -180,6 +180,28 @@ export class Editor {
         } else { t = await readTextFile(f); this.doc = null; }
         if (!t) throw new Error('El document no té text.');
         ta.value = t; localStorage.setItem('ed-text', t);
+        // Comprova automàticament si aquest mateix document ja s'havia processat abans (text + imatges + retrats + àudio)
+        const curLang = pane.querySelector('#ed-lang')?.value || 'ca';
+        const curDocMode = !!pane.querySelector('#ed-doc')?.checked;
+        const autoKey = await storyCacheKey(t, curLang, curDocMode);
+        const autoCached = await getCachedStory(autoKey);
+        if (autoCached?.events?.length) {
+          if (this.doc?.images?.length && autoCached.doc?.images?.length) {
+            autoCached.doc.images.forEach((im, idx) => {
+              if (this.doc.images[idx]?.src) im.src = this.doc.images[idx].src;
+            });
+          }
+          this.loadStoryFn(autoCached);
+          saveLocal(this.story);
+          this.root.hidden = true;
+          const tEl = document.getElementById('toast');
+          if (tEl) { tEl.textContent = '✓ Document ja processat detectat! Carregat a l\'instant amb imatges, retrats i àudio.'; tEl.hidden = false; setTimeout(() => { tEl.hidden = true; }, 5500); }
+          setTimeout(() => {
+            const ctl = window.app?.director?.active ? window.app.director : this.player;
+            if (ctl && !ctl.playing) ctl.play();
+          }, 400);
+          return;
+        }
         const words = t.split(/\s+/).length;
         const mins = Math.round(words / 150);
         st.innerHTML = `✓ He llegit «${esc(f.name)}»: ${words.toLocaleString('ca')} paraules` + (this.doc ? ` (sense peus de figura ni sumari), ${this.doc.images.length} imatges. Lectura completa: uns ${mins} minuts.` : '.') +
