@@ -121,6 +121,58 @@ async function artic(q, limit = 25) {
   });
 }
 
+// Google Custom Search JSON API (oficial, 100 cerques gratuïtes/dia amb clau pròpia + motor cx)
+export function googleCseConfig() {
+  return {
+    key: (localStorage.getItem('google-cse-key') || '').trim(),
+    cx: (localStorage.getItem('google-cse-cx') || '').trim(),
+  };
+}
+export const hasGoogleCse = () => { const c = googleCseConfig(); return !!(c.key && c.cx); };
+
+async function googleImages(q, pages = 2) {
+  const { key, cx } = googleCseConfig();
+  if (!key || !cx) return [];
+  const out = [];
+  for (let p = 0; p < pages; p++) {
+    const start = 1 + p * 10;
+    const u = `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(key)}&cx=${encodeURIComponent(cx)}&searchType=image&num=10&start=${start}&safe=active&q=${encodeURIComponent(q)}`;
+    const r = await fetch(u);
+    if (!r.ok) {
+      let msg = 'HTTP ' + r.status;
+      try { msg = (await r.json()).error?.message || msg; } catch { /* res */ }
+      throw new Error('Google Custom Search: ' + msg);
+    }
+    const j = await r.json();
+    for (const it of j.items || []) {
+      if (!it.link) continue;
+      const thumb = it.image?.thumbnailLink || it.link;
+      out.push({
+        file: 'gse:' + it.link.slice(-40),
+        src: thumb,
+        full: it.link,
+        crop: [it.link, thumb].filter(Boolean),
+        title: (it.title || q).slice(0, 100),
+        credit: [it.displayLink, 'Google Imatges'].filter(Boolean).join(' · '),
+        meta: { artwork: false, title: (it.title || '').slice(0, 100), artist: '', date: '', museum: it.displayLink || '', desc: (it.snippet || '').slice(0, 200) },
+      });
+    }
+    if (!j.items?.length || j.items.length < 10) break;
+  }
+  return out;
+}
+
+/** Cerca directa a l'API oficial de Google Custom Search (Imatges) amb context històric. */
+export async function searchGoogleImages(q, n = 20, onPartial, story = null) {
+  const ctx = enrichQueryWithContext(q, story);
+  const query = ctx.person?.wiki
+    ? `${ctx.person.wiki}${ctx.person.role ? ' ' + ctx.person.role.split(/[,.]/)[0] : ''}`
+    : (ctx.webQuery || q);
+  const res = await googleImages(query, Math.min(3, Math.ceil(n / 10)));
+  onPartial?.(res.slice(0, n));
+  return res.slice(0, n);
+}
+
 // Metropolitan Museum of Art (The Met): 400.000+ obres d'art en alta resolució (gratuït, sense clau)
 async function metMuseum(q, limit = 14) {
   const j = await get(`https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&q=${encodeURIComponent(q)}`);
@@ -180,7 +232,7 @@ function enrichQueryWithContext(q, story) {
  *  prioritza Wikidata (P180), Wikimedia Commons (obres històriques), Art Institute of Chicago i Openverse. */
 export async function searchWeb(q, n = 50, onPartial, story = null) {
   const ctx = enrichQueryWithContext(q, story);
-  const lists = [[], [], [], [], []];
+  const lists = [[], [], [], [], [], []];
   const merge = () => {
     const out = [], seen = new Set();
     for (let i = 0; out.length < n && i < 60; i++) {
@@ -193,32 +245,34 @@ export async function searchWeb(q, n = 50, onPartial, story = null) {
   };
 
   const tasks = [
-    // 0: Wikidata «representa» (P180) — precisió màxima per a personatges històrics com Àtila
+    // 0: Google Custom Search API (si l'usuari l'ha configurat a ☁ Drive → Configuració)
+    hasGoogleCse() ? googleImages(ctx.webQuery, 1).then(l => { lists[0] = l; onPartial?.(merge()); }) : Promise.resolve(),
+    // 1: Wikidata «representa» (P180) — precisió màxima per a personatges històrics com Àtila
     (async () => {
       const qid = await qidOf(ctx.person || { name: q, wiki: ctx.person?.wiki });
       if (qid) {
-        lists[0] = await commons(`haswbstatement:P180=${qid}`, 40);
+        lists[1] = await commons(`haswbstatement:P180=${qid}`, 40);
         onPartial?.(merge());
       }
     })(),
-    // 1: Wikimedia Commons amb filtre artístic/històric + context
+    // 2: Wikimedia Commons amb filtre artístic/històric + context
     commons(ctx.artQuery, 40).then(l => {
-      lists[1] = l.filter(c => hasKey(ctx.strictKeys, c.file + ' ' + c.title + ' ' + (c.desc || '')));
+      lists[2] = l.filter(c => hasKey(ctx.strictKeys, c.file + ' ' + c.title + ' ' + (c.desc || '')));
       onPartial?.(merge());
     }),
-    // 2: Metropolitan Museum of Art (The Met)
+    // 3: Metropolitan Museum of Art (The Met)
     metMuseum(ctx.person?.wiki || q, 14).then(l => {
-      lists[2] = l;
-      onPartial?.(merge());
-    }),
-    // 3: Art Institute of Chicago (obres d'art reals)
-    artic(ctx.person?.wiki || q, 25).then(l => {
       lists[3] = l;
       onPartial?.(merge());
     }),
-    // 4: Openverse (Flickr, Smithsonian, Rijksmuseum, Europeana…) amb context històric
+    // 4: Art Institute of Chicago (obres d'art reals)
+    artic(ctx.person?.wiki || q, 25).then(l => {
+      lists[4] = l;
+      onPartial?.(merge());
+    }),
+    // 5: Openverse (Flickr, Smithsonian, Rijksmuseum, Europeana…) amb context històric
     openverse(ctx.webQuery, 2).then(l => {
-      lists[4] = l.filter(c => hasKey(ctx.strictKeys, c.title + ' ' + (c.credit || '')));
+      lists[5] = l.filter(c => hasKey(ctx.strictKeys, c.title + ' ' + (c.credit || '')));
       onPartial?.(merge());
     }),
   ];

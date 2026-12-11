@@ -1,6 +1,6 @@
 import { loadGeo, geo } from './geo.js';
 import { identifyImage, sha1Of } from './identify.js';
-import { searchOptions, searchWeb, subjectOf } from './picker.js';
+import { searchOptions, searchWeb, searchGoogleImages, hasGoogleCse, subjectOf } from './picker.js';
 import { Viewer } from './viewer.js';
 import { loadEdited, saveEdited, dropEdited, editKey, countEdit, editSummary, editTotal, readImageFile } from './edits.js';
 import { HistoryMap } from './map.js';
@@ -598,8 +598,20 @@ function wireEdits() {
       if (fs && !jumped && part.length) { jumped = true; sel = 1; showSel(); if (!isFs()) enterFs(); }
       list.insertAdjacentHTML('beforeend', '<div class="ip-msg">Buscant…</div>');
     };
-    list.insertAdjacentHTML('beforeend', `<div class="ip-msg">${mode === 'web' ? 'Buscant a internet (Openverse, museus i Wikimedia)…' : 'Buscant a Wikimedia…'}</div>`);
-    const found = mode === 'web' ? await searchWeb(q, 50, onPart) : await searchOptions(target, player.story, q, 50, onPart);
+    list.insertAdjacentHTML('beforeend', `<div class="ip-msg">${mode === 'google' ? 'Buscant a Google Imatges (API oficial)…' : mode === 'web' ? 'Buscant a internet (Google, museus, Openverse i Wikimedia)…' : 'Buscant a Wikimedia…'}</div>`);
+    let found = [];
+    try {
+      found = mode === 'google'
+        ? await searchGoogleImages(q, 20, onPart, player.story)
+        : mode === 'web'
+          ? await searchWeb(q, 50, onPart, player.story)
+          : await searchOptions(target, player.story, q, 50, onPart);
+    } catch (e) {
+      if (id !== searchId) return;
+      opts = [cur]; render();
+      list.insertAdjacentHTML('beforeend', `<div class="ip-msg">⚠ ${escapeHtml(e.message || e)}</div>`);
+      return;
+    }
     if (id !== searchId) return;
     const s0 = sel;
     opts = [cur, ...found];
@@ -612,7 +624,7 @@ function wireEdits() {
   const useSel = () => {
     const o = opts[sel];
     if (!o || o.isCurrent) { closePick(); return; }
-    applyImage({ src: o.full && !/^ov:/.test(o.file) ? o.src : o.src, full: o.full, file: /^(ov|aic):/.test(o.file) ? null : o.file, meta: o.meta || null, title: o.title, credit: o.credit });
+    applyImage({ src: o.full && !/^(ov|gse):/.test(o.file || '') ? o.src : o.src, full: o.full, file: /^(ov|aic|met|gse):/.test(o.file || '') ? null : o.file, meta: o.meta || null, title: o.title, credit: o.credit });
     closePick();
     toast('✓ Imatge canviada i desada. Es farà servir quan premis «Genera vídeo».');
   };
@@ -725,6 +737,14 @@ function wireEdits() {
   $('#ip-use').onclick = useSel;
   $('#ip-search').onclick = () => runSearch('wiki');
   $('#ip-web').onclick = () => runSearch('web');
+  $('#ip-gapi').onclick = () => {
+    if (!hasGoogleCse()) {
+      toast('Per usar Google Imatges directe, posa la Clau API i l\'ID del motor (cx) a ☁ Drive → Configuració.', 9000);
+      window.cartografCloud?.openPanel?.();
+      return;
+    }
+    runSearch('google');
+  };
   $('#ip-google').onclick = () => open('https://www.google.com/search?tbm=isch&q=' + encodeURIComponent($('#ip-q').value.trim()), '_blank');
   $('#ip-q').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); runSearch('web'); list.focus(); } };
   // 🎤 cerca per veu: el reconeixement de veu del navegador (gratuït) i després cerca general a internet
