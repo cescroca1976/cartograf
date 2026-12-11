@@ -144,14 +144,62 @@ LONG TEXT IN PARTS
 `;
 }
 
-/** Interpreta la resposta enganxada (pot venir amb ```json … ```). */
+/** Repara errors habituals de JSON generats per IA (cometes dobles sense escapar dins strings, salts de línia crus, comes finals). */
+function repairMalformedJSON(s) {
+  let out = '';
+  let inStr = false, esc = false;
+  const n = s.length;
+  for (let i = 0; i < n; i++) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) { out += ch; esc = false; continue; }
+      if (ch === '\\') { out += ch; esc = true; continue; }
+      if (ch === '\n') { out += '\\n'; continue; }
+      if (ch === '\r') { continue; }
+      if (ch === '\t') { out += '\\t'; continue; }
+      if (ch === '"') {
+        // Comprova si aquesta cometa tanca realment el string (seguida de , } ] : o final)
+        let j = i + 1;
+        while (j < n && (s[j] === ' ' || s[j] === '\t' || s[j] === '\r' || s[j] === '\n')) j++;
+        const next = j < n ? s[j] : '';
+        if (next === ',' || next === '}' || next === ']' || next === ':' || next === '') {
+          inStr = false;
+          out += '"';
+        } else {
+          // Cometa interior sense escapar (p. ex. "el rei va dir "endavant""): escapa-la!
+          out += '\\"';
+        }
+        continue;
+      }
+      out += ch;
+    } else {
+      if (ch === '"') inStr = true;
+      out += ch;
+    }
+  }
+  // Elimina comes finals abans de } o ] i corregeix comes que falten entre }{
+  out = out.replace(/,\s*([}\]])/g, '$1').replace(/}\s*{/g, '},{');
+  return out;
+}
+
+/** Interpreta la resposta enganxada (pot venir amb ```json … ``` i amb petits errors de sintaxi de la IA). */
 export function parseStoryJSON(raw) {
   let s = raw.trim();
   const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fence) s = fence[1];
   const a = s.indexOf('{'), b = s.lastIndexOf('}');
   if (a < 0 || b < 0) throw new Error('No hi he trobat cap objecte JSON.');
-  const obj = JSON.parse(s.slice(a, b + 1));
+  const slice = s.slice(a, b + 1);
+  let obj;
+  try {
+    obj = JSON.parse(slice);
+  } catch (e1) {
+    try {
+      obj = JSON.parse(repairMalformedJSON(slice));
+    } catch {
+      throw e1;
+    }
+  }
   if (!Array.isArray(obj.events)) throw new Error('El JSON no té la llista "events".');
   return obj;
 }

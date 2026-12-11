@@ -447,7 +447,11 @@ export class Editor {
             usedModel = r.model || usedModel; noSearch ||= r.noSearch; truncated ||= r.truncated;
             let st;
             try { st = parseStoryJSON(r.text); }
-            catch (e) { if (!r.truncated) throw e; st = parseStoryJSON(repairTruncated(r.text)); }
+            catch (e) {
+              // Intenta rescatar fins a l'últim esdeveniment complet encara que no s'hagi marcat com a truncat
+              try { st = parseStoryJSON(repairTruncated(r.text)); }
+              catch { throw e; }
+            }
             stories.push(st);
           }
           const story = mergeStories(stories);
