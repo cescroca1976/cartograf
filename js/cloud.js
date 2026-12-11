@@ -44,6 +44,8 @@ function loadGIS() {
 export async function signIn({ choose = false } = {}) {
   if (!configured()) throw new Error('Falta l\'identificador de client de Google (⚙ → Google Drive).');
   await loadGIS();
+  // a l'app de televisió, «Canvia de compte» oblida el compte desat i demana un codi nou
+  if (choose && window.CARTOGRAF_TV) window.CartografTV.authSignOut();
   return new Promise((res, rej) => {
     client = google.accounts.oauth2.initTokenClient({
       client_id: clientId(),
@@ -273,19 +275,27 @@ function loadPicker() {
   return pickerReady;
 }
 
-/**
- * Obre el selector de Google Drive i retorna els fitxers triats com a File (com si venissin de l'ordinador).
- * kind: 'doc' (Word, OpenDocument, text, Google Docs) o 'image'.
- */
-export async function pickFiles({ kind = 'doc', multiple = false, onProgress = () => {} } = {}) {
-  await ensureToken();
+const GDOC = 'application/vnd.google-apps.document';
+const MIMES = {
+  image: 'image/jpeg,image/png,image/webp,image/gif',
+  doc: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.oasis.opendocument.text,text/plain,text/markdown,' + GDOC,
+};
+
+/** Fitxers del Drive que el Cartògraf ja pot obrir (creats o triats abans amb el selector, des de qualsevol aparell). */
+async function listPickable(kind) {
+  const types = MIMES[kind === 'image' ? 'image' : 'doc'].split(',');
+  const query = 'trashed=false and (' + types.map(t => `mimeType='${t}'`).join(' or ') + ')';
+  const r = await call(API + '/files?orderBy=modifiedTime desc&pageSize=60&fields=files(id,name,mimeType,modifiedTime)&q=' + encodeURIComponent(query));
+  return (await r.json()).files || [];
+}
+
+/** Selector de Google Drive (cal haver iniciat sessió). */
+async function googlePicker(kind, multiple) {
   await loadPicker();
   const P = google.picker;
   const view = new P.DocsView(P.ViewId.DOCS).setIncludeFolders(true).setSelectFolderEnabled(false);
-  view.setMimeTypes(kind === 'image'
-    ? 'image/jpeg,image/png,image/webp,image/gif'
-    : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.oasis.opendocument.text,text/plain,text/markdown,application/vnd.google-apps.document');
-  const picked = await new Promise((res, rej) => {
+  view.setMimeTypes(MIMES[kind === 'image' ? 'image' : 'doc']);
+  return new Promise((res, rej) => {
     const b = new P.PickerBuilder()
       .addView(view)
       .setOAuthToken(token)
@@ -302,10 +312,31 @@ export async function pickFiles({ kind = 'doc', multiple = false, onProgress = (
     if (multiple) b.enableFeature(P.Feature.MULTISELECT_ENABLED);
     try { b.build().setVisible(true); } catch (e) { rej(e); }
   });
+}
+
+/**
+ * Obre el selector de Google Drive i retorna els fitxers triats com a File (com si venissin de l'ordinador).
+ * kind: 'doc' (Word, OpenDocument, text, Google Docs) o 'image'.
+ */
+export async function pickFiles({ kind = 'doc', multiple = false, onProgress = () => {} } = {}) {
+  await ensureToken();
+  let picked;
+  if (window.CARTOGRAF_TV) {
+    // televisió: llista per triar amb el comandament (el selector de Google gairebé no es pot fer servir sense ratolí)
+    const files = await listPickable(kind);
+    const v = await window.cartografTV.choose({
+      title: kind === 'image' ? 'Tria una imatge del teu Drive' : 'Tria un document del teu Drive',
+      items: files.map(f => ({ label: f.name, sub: new Date(f.modifiedTime).toLocaleDateString('ca') + (f.mimeType === GDOC ? ' · Google Docs' : ''), value: f })),
+      extra: [{ label: 'Selector de Google Drive…', value: 'picker' }],
+      empty: 'Encara no hi ha cap fitxer que el Cartògraf pugui veure. Obre\'l un cop des de l\'ordinador (☁ Del meu Drive) o prova el selector de Google.',
+    });
+    if (!v) return [];
+    picked = v === 'picker' ? await googlePicker(kind, multiple) : [v];
+  } else picked = await googlePicker(kind, multiple);
   const out = [];
   for (const d of picked) {
     onProgress(`Baixant «${d.name}» del Drive…`);
-    const gdoc = d.mimeType === 'application/vnd.google-apps.document';
+    const gdoc = d.mimeType === GDOC;
     // els Google Docs s'exporten a Word perquè es llegeixin igual (amb imatges)
     const url = gdoc ? `${API}/files/${d.id}/export?mimeType=${encodeURIComponent('application/vnd.openxmlformats-officedocument.wordprocessingml.document')}` : `${API}/files/${d.id}?alt=media`;
     const blob = await (await call(url)).blob();
