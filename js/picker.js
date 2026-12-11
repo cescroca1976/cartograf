@@ -121,6 +121,23 @@ async function artic(q, limit = 25) {
   });
 }
 
+// Metropolitan Museum of Art (The Met): 400.000+ obres d'art en alta resolució (gratuït, sense clau)
+async function metMuseum(q, limit = 14) {
+  const j = await get(`https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&q=${encodeURIComponent(q)}`);
+  const ids = (j?.objectIDs || []).slice(0, limit);
+  if (!ids.length) return [];
+  const objs = await Promise.all(ids.map(id => get(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`)));
+  return objs.filter(o => o?.primaryImageSmall || o?.primaryImage).map(o => ({
+    file: 'met:' + o.objectID,
+    src: o.primaryImageSmall || o.primaryImage,
+    full: o.primaryImage || o.primaryImageSmall,
+    crop: [o.primaryImage, o.primaryImageSmall].filter(Boolean),
+    title: (o.title || q).slice(0, 100),
+    credit: [o.artistDisplayName, o.objectDate, 'The Met'].filter(Boolean).join(' · '),
+    meta: { artwork: true, title: (o.title || '').slice(0, 100), artist: o.artistDisplayName || '', date: o.objectDate || '', museum: 'Metropolitan Museum of Art', desc: o.medium || '' },
+  }));
+}
+
 /** Enriqueix una cerca curta (p. ex. «Atila») amb el context històric del document / personatge. */
 function enrichQueryWithContext(q, story) {
   const s = story || window.app?.player?.story || null;
@@ -163,7 +180,7 @@ function enrichQueryWithContext(q, story) {
  *  prioritza Wikidata (P180), Wikimedia Commons (obres històriques), Art Institute of Chicago i Openverse. */
 export async function searchWeb(q, n = 50, onPartial, story = null) {
   const ctx = enrichQueryWithContext(q, story);
-  const lists = [[], [], [], []];
+  const lists = [[], [], [], [], []];
   const merge = () => {
     const out = [], seen = new Set();
     for (let i = 0; out.length < n && i < 60; i++) {
@@ -189,14 +206,19 @@ export async function searchWeb(q, n = 50, onPartial, story = null) {
       lists[1] = l.filter(c => hasKey(ctx.strictKeys, c.file + ' ' + c.title + ' ' + (c.desc || '')));
       onPartial?.(merge());
     }),
-    // 2: Art Institute of Chicago (obres d'art reals)
-    artic(ctx.person?.wiki || q, 25).then(l => {
+    // 2: Metropolitan Museum of Art (The Met)
+    metMuseum(ctx.person?.wiki || q, 14).then(l => {
       lists[2] = l;
       onPartial?.(merge());
     }),
-    // 3: Openverse amb context històric (evita fotos aleatòries modernes de Flickr)
+    // 3: Art Institute of Chicago (obres d'art reals)
+    artic(ctx.person?.wiki || q, 25).then(l => {
+      lists[3] = l;
+      onPartial?.(merge());
+    }),
+    // 4: Openverse (Flickr, Smithsonian, Rijksmuseum, Europeana…) amb context històric
     openverse(ctx.webQuery, 2).then(l => {
-      lists[3] = l.filter(c => hasKey(ctx.strictKeys, c.title + ' ' + (c.credit || '')));
+      lists[4] = l.filter(c => hasKey(ctx.strictKeys, c.title + ' ' + (c.credit || '')));
       onPartial?.(merge());
     }),
   ];
