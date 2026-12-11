@@ -200,21 +200,42 @@ export class DocDirector {
     return cur == null || cur < 0 ? null : this.story.doc.images[cur];
   }
 
+  _shouldSpeakYear(ev, sentence, lastSpokenYear) {
+    if (!ev || ev.hideYear || ev.dateSource === 'estimated') return false;
+    const y = Math.round(ev.year);
+    if (!Number.isFinite(y)) return false;
+    // Si la pròpia frase ja diu l'any, no el repeteixis
+    if (sentence && sentence.includes(String(Math.abs(y)))) return false;
+    // Només diu la data si és el primer esdeveniment o hi ha un salt rellevant (>= 15 anys)
+    if (lastSpokenYear !== null && Math.abs(y - lastSpokenYear) < 15) return false;
+    return true;
+  }
+
   async run() {
     const token = this.token = Symbol();
     const blocks = this.story.doc.blocks;
-    // Pre-genera tot el text del documental en grans blocs (sense llegir l'any en veu alta)
+    // Pre-genera tot el text del documental en grans blocs (incloent només les dates rellevants)
     if (this.narrator.enabled && this.narrator.prepareTexts) {
       const allTexts = [];
+      let simSpokenYear = null;
       for (let b = this.bi; b < blocks.length; b++) {
         const s0 = (b === this.bi) ? this.si : 0;
         for (let s = s0; s < (this.sent[b]?.length || 0); s++) {
-          allTexts.push(this.sent[b][s]);
+          const key = b + ':' + s, sentText = this.sent[b][s];
+          for (const ei of this.evAt.get(key) || []) {
+            const ev = this.story.events[ei];
+            if (this._shouldSpeakYear(ev, sentText, simSpokenYear)) {
+              allTexts.push(yearPhrase(ev, this.story.lang));
+              simSpokenYear = Math.round(ev.year);
+            }
+          }
+          allTexts.push(sentText);
         }
       }
       await this.narrator.prepareTexts(allTexts, this.story.lang);
       if (this.token !== token) return;
     }
+    let lastSpokenYear = null;
     while (this.bi < blocks.length) {
       const b = this.bi;
       if (this.si === 0) this.ui.onDocBlock?.(this, b, 0);
@@ -222,13 +243,19 @@ export class DocDirector {
       while (this.si < this.sent[b].length) {
         if (this.token !== token) return;
         const s = this.si, key = b + ':' + s;
-        // 1) escenes d'aquesta frase: la càmera vola cap al lloc (l'any es mostra a la dreta sense dir-lo de veu)
+        // 1) escenes d'aquesta frase: la càmera vola cap al lloc; només diu l'any per veu si és una data rellevant (salt >= 15 anys i no repetida al text)
         const staged = [];
+        const sentText = this.sent[b][s];
         for (const ei of this.evAt.get(key) || []) {
           const ev = this.story.events[ei];
           const st = this.player.stageEvent(ei);
           this.lastEvent = ei;
-          await st.arrived;
+          if (this._shouldSpeakYear(ev, sentText, lastSpokenYear)) {
+            lastSpokenYear = Math.round(ev.year);
+            await Promise.all([this.say(yearPhrase(ev, this.story.lang), token), st.arrived]);
+          } else {
+            await st.arrived;
+          }
           if (this.token !== token) return;
           staged.push({ ev, st });
           await wait(120);
