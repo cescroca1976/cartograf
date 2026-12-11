@@ -38,18 +38,32 @@ async function commons(search, limit = 30) {
   }).filter(Boolean);
 }
 
-/** Text de cerca per a l'element del visor. */
+/** Text de cerca per a l'element del visor: extret directament del TEXT del document/escena (mai del títol d'una imatge errònia). */
 export function subjectOf(it, story) {
   if (!it) return '';
-  if (it.kind === 'person') { const p = story?.people?.find(x => x.id === it.ref?.id); return p?.wiki || p?.name || it.title || ''; }
-  if (it.kind === 'ev') {
-    const ev = story?.events?.[it.ref?.ei];
-    const t = it.capText?.title || it.title || '';
-    return (t && !/^[A-Z]?\d{4,}|\.(jpe?g|png)$/i.test(t) ? t : ev?.title || '').replace(/\s*\(.*?\)\s*/g, ' ').trim();
+  if (it.kind === 'person') {
+    const p = story?.people?.find(x => x.id === it.ref?.id);
+    return (p?.name || it.title || '').trim();
   }
-  // làmina del document: el títol curt del peu o l'escena del moment
+  const dir = window.app?.director;
+  const ev = it.kind === 'ev'
+    ? story?.events?.[it.ref?.ei]
+    : (dir?.active && dir.lastEvent != null ? story?.events?.[dir.lastEvent] : null);
+  const blockIdx = ev?.block ?? (dir?.active ? dir.bi : null);
+  const blockText = (blockIdx != null ? story?.doc?.blocks?.[blockIdx]?.text : '') || ev?.text || '';
+
+  // 1. Noms propis / conceptes principals literals del paràgraf del text que està sonant ara
+  if (blockText) {
+    const used = new Set();
+    const fromText = contextWordsFromText(blockText, used, 3);
+    if (fromText.length) return fromText.join(' ');
+  }
+  // 2. Si el paràgraf no té noms propis, el títol de l'esdeveniment o el lloc del text
+  if (ev?.title) return ev.title.replace(/\s*\(.*?\)\s*/g, ' ').trim();
+  if (ev?.places?.[0]?.name) return ev.places[0].name.replace(/\s*\(.*?\)\s*/g, ' ').trim();
+  // 3. Làmina del document: el seu peu original del document
   const c = (it.caption || it.title || '').replace(/^L[àa]mina\s+[IVXLC\d]+\.?\s*/i, '');
-  return c.split(/[.:;]/)[0].slice(0, 80);
+  return c.split(/[.:;]/)[0].slice(0, 80).trim();
 }
 
 // paraules clau: les que han d'aparèixer al títol o a la descripció de cada proposta
