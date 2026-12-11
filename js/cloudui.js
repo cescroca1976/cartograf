@@ -22,8 +22,37 @@ export function initCloud(c) {
   window.addEventListener('cartograf:gemini-model', e => { if (cloud.connected() && e.detail) cloud.saveSettings({ geminiModel: e.detail }).catch(err => console.warn(err)); });
   window.addEventListener('cartograf:gemini-key', e => { if (cloud.connected() && e.detail) cloud.saveSettings({ geminiKey: e.detail }).catch(err => console.warn(err)); });
   if (cloud.connected()) syncSettings();
-  window.cartografCloud = { saveCurrent, autoSave, pickFiles: o => cloud.pickFiles(o).finally(refreshBtn), openPanel: () => { panel.hidden = false; render(); } };
+  window.cartografCloud = { saveCurrent, autoSave, findSavedStory, pickFiles: o => cloud.pickFiles(o).finally(refreshBtn), openPanel: () => { panel.hidden = false; render(); } };
   return { openFromDrive, autoSave, saveCurrent };
+}
+
+/** Busca a Google Drive (carpeta «Cartògraf») una història ja desada que coincideixi amb el nom del fitxer o el títol. */
+async function findSavedStory(fileName = '', firstLine = '', onProgress = () => {}) {
+  if (!cloud.configured() || !cloud.connected()) return null;
+  try {
+    const norm = s => String(s || '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/\.(docx|odt|txt|md|pdf|cartograf\.json|json)$/i, '')
+      .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const targetFile = norm(fileName);
+    const targetTitle = norm(firstLine).slice(0, 80);
+    if (!targetFile && !targetTitle) return null;
+
+    const files = await cloud.listStories();
+    const match = files.find(f => {
+      const fn = norm(f.name);
+      if (!fn) return false;
+      return (targetFile && (fn === targetFile || fn.includes(targetFile) || targetFile.includes(fn)))
+        || (targetTitle && targetTitle.length >= 6 && (fn === targetTitle || fn.includes(targetTitle) || targetTitle.includes(fn)));
+    });
+    if (!match) return null;
+    currentId = match.id;
+    onProgress(`Recuperant «${match.name.replace(/\.cartograf\.json$/, '')}» de Google Drive…`);
+    return await cloud.openStory(match.id, { onProgress });
+  } catch (e) {
+    console.warn('findSavedStory error:', e);
+    return null;
+  }
 }
 
 /** Després d'iniciar sessió: si aquest navegador no té la clau de Gemini, l'agafa del Drive; si en té i el Drive no, la hi desa. */

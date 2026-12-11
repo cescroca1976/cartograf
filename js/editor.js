@@ -180,11 +180,25 @@ export class Editor {
         } else { t = await readTextFile(f); this.doc = null; }
         if (!t) throw new Error('El document no té text.');
         ta.value = t; localStorage.setItem('ed-text', t);
-        // Comprova automàticament si aquest mateix document ja s'havia processat abans (text + imatges + retrats + àudio)
+        this.lastFileName = f.name || '';
+        const firstLine = (t.split(/\r?\n/).find(l => l.trim().length > 2) || '').trim();
+        // 1) Comprova memòria cau local (per contingut o nom de fitxer)
         const curLang = pane.querySelector('#ed-lang')?.value || 'ca';
         const curDocMode = !!pane.querySelector('#ed-doc')?.checked;
         const autoKey = await storyCacheKey(t, curLang, curDocMode);
-        const autoCached = await getCachedStory(autoKey);
+        const fileKey = f.name ? 'file:' + f.name.toLowerCase().trim() : null;
+        let autoCached = await getCachedStory(autoKey) || (fileKey ? await getCachedStory(fileKey) : null);
+
+        // 2) Si no era a la cau local, comprova si ja existeix processat al teu Google Drive!
+        if (!autoCached && window.cartografCloud?.findSavedStory) {
+          st.textContent = 'Comprovant si ja tens aquest documental desat a Google Drive…';
+          autoCached = await window.cartografCloud.findSavedStory(f.name, firstLine, msg => { st.textContent = msg; });
+          if (autoCached?.events?.length) {
+            await putCachedStory(autoKey, autoCached);
+            if (fileKey) await putCachedStory(fileKey, autoCached);
+          }
+        }
+
         if (autoCached?.events?.length) {
           if (this.doc?.images?.length && autoCached.doc?.images?.length) {
             autoCached.doc.images.forEach((im, idx) => {
@@ -195,11 +209,11 @@ export class Editor {
           saveLocal(this.story);
           this.root.hidden = true;
           const tEl = document.getElementById('toast');
-          if (tEl) { tEl.textContent = '✓ Document ja processat detectat! Carregat a l\'instant amb imatges, retrats i àudio.'; tEl.hidden = false; setTimeout(() => { tEl.hidden = true; }, 5500); }
+          if (tEl) { tEl.textContent = '✓ Documental ja processat recuperat (imatges, retrats i àudio) — reproduint!'; tEl.hidden = false; setTimeout(() => { tEl.hidden = true; }, 5500); }
           setTimeout(() => {
             const ctl = window.app?.director?.active ? window.app.director : this.player;
             if (ctl && !ctl.playing) ctl.play();
-          }, 400);
+          }, 450);
           return;
         }
         const words = t.split(/\s+/).length;
@@ -374,6 +388,7 @@ export class Editor {
           story.generatedBy = 'gemini:' + usedModel;
           const finishedStory = await finish(story);
           await putCachedStory(fullKey, finishedStory);
+          if (this.lastFileName) await putCachedStory('file:' + this.lastFileName.toLowerCase().trim(), finishedStory);
           this.loadStoryFn(finishedStory);
           saveLocal(this.story);
           // Si Google Drive està connectat, desa automàticament la història completa a Drive
