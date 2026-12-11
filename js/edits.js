@@ -27,7 +27,7 @@ export function editKey(story, src) { return 'edit:' + (src || story?.title || '
 
 /** Comptador de canvis fets (es desa dins la mateixa història). */
 export function countEdit(story, kind) {
-  story.edits ||= { text: 0, image: 0, scene: 0 };
+  story.edits ||= { text: 0, image: 0, scene: 0, date: 0 };
   story.edits[kind] = (story.edits[kind] || 0) + 1;
   return story.edits;
 }
@@ -37,6 +37,7 @@ export function editSummary(story) {
   if (e.text) parts.push(`${e.text} ${e.text === 1 ? 'canvi' : 'canvis'} de text`);
   if (e.image) parts.push(`${e.image} ${e.image === 1 ? 'imatge canviada' : 'imatges canviades'}`);
   if (e.scene) parts.push(`${e.scene} ${e.scene === 1 ? 'escena moguda' : 'escenes mogudes'}`);
+  if (e.date) parts.push(`${e.date} ${e.date === 1 ? 'data editada' : 'dates editades'}`);
   return parts.join(', ');
 }
 export const editTotal = story => Object.values(story.edits || {}).reduce((a, b) => a + b, 0);

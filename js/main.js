@@ -95,8 +95,11 @@ function currentActiveEvent() {
 function renderYearDisplay(t) {
   const s = player?.story;
   if (!s) return;
-  const ev = currentActiveEvent();
   const el = $('#year');
+  const bi = director?.active ? director.bi : null;
+  if (bi != null && s.hiddenBlocks?.[bi]) { el.textContent = ''; return; }
+  if (bi != null && s.customBlockYears?.[bi]) { el.textContent = s.customBlockYears[bi]; return; }
+  const ev = currentActiveEvent();
   if (ev?.hideYear) { el.textContent = ''; return; }
   if (ev?.displayYear) { el.textContent = ev.displayYear; return; }
   el.textContent = formatYear(t, s.lang);
@@ -126,7 +129,8 @@ ui.onEvent = (ev, i) => {
   const lang = player.story.lang;
   card.hidden = false;
   card.style.animation = 'none'; void card.offsetWidth; card.style.animation = '';
-  $('#card-date').textContent = (ev.dateSource === 'estimated' ? 'c. ' : '') + formatYear(ev.year, lang);
+  $('#card-date').textContent = ev.hideYear ? '' : (ev.displayYear || ((ev.dateSource === 'estimated' ? 'c. ' : '') + formatYear(ev.year, lang)));
+  renderYearDisplay(ev.year);
   $('#card-title').textContent = ev.title || '';
   $('#card-text').textContent = ev.text || '';
   const src = { wikidata: 'Wikidata', web: 'Data: web', estimated: 'Data estimada', text: '', manual: '' }[ev.dateSource] ?? '';
@@ -169,6 +173,7 @@ ui.onDocBlock = (d, b, s) => {
   document.querySelectorAll('.tl-events b').forEach(el => el.classList.toggle('past', parseFloat(el.style.left) <= k * 100 + 1e-6));
   $('#doc-clock').textContent = `● ${fmtClock(t)} / ${fmtClock(d.total)}`;
   setEra(t);
+  renderYearDisplay(player?.t ?? t);
 };
 ui.onDocImage = (im) => {
   if (!im) { if (viewer.current?.kind === 'doc') viewer.drop('doc'); return; }
@@ -320,22 +325,37 @@ function wireControls() {
     const yIn = yEd.querySelector('#ye-in');
     const closeYEd = () => { yEd.hidden = true; };
     const applyYear = (val, hide = false) => {
+      const story = player?.story;
       const ev = currentActiveEvent();
-      if (ev) {
-        if (hide || !val.trim()) {
-          ev.hideYear = true;
-          delete ev.displayYear;
-        } else {
-          ev.hideYear = false;
-          const num = val.trim().match(/^-?\d{1,4}$/);
-          if (num) { ev.year = Number(num[0]); delete ev.displayYear; player.t = ev.year; }
-          else { ev.displayYear = val.trim(); }
+      const bi = director?.active ? director.bi : null;
+      if (story) {
+        if (ev) {
+          if (hide || !val.trim()) {
+            ev.hideYear = true;
+            delete ev.displayYear;
+          } else {
+            ev.hideYear = false;
+            const num = val.trim().match(/^-?\d{1,4}$/);
+            if (num) { ev.year = Number(num[0]); delete ev.displayYear; player.t = ev.year; }
+            else { ev.displayYear = val.trim(); }
+          }
         }
-        if (player?.story) {
-          countEdit(player.story, 'text');
-          saveEdited(editKey(player.story, storySrc), player.story);
-          updateEditCount();
+        // També registra per bloc (per si el paràgraf actual no té cap esdeveniment propi)
+        if (bi != null) {
+          story.hiddenBlocks ||= {};
+          story.customBlockYears ||= {};
+          if (hide || !val.trim()) {
+            story.hiddenBlocks[bi] = true;
+            delete story.customBlockYears[bi];
+          } else {
+            delete story.hiddenBlocks[bi];
+            story.customBlockYears[bi] = val.trim();
+          }
         }
+        persistEdits('date');
+        toast(hide || !val.trim()
+          ? '✓ Data eliminada i registrada. S\'aplicarà quan premis «Genera vídeo».'
+          : `✓ Data actualitzada a «${val.trim()}» i registrada per a «Genera vídeo».`, 4500);
       } else {
         yearEl.textContent = hide ? '' : val.trim();
       }
