@@ -34,17 +34,40 @@ async function findSavedStory(fileName = '', firstLine = '', onProgress = () => 
       .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
       .replace(/\.(docx|odt|txt|md|pdf|cartograf\.json|json)$/i, '')
       .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const stop = new Set(['el','la','els','les','del','dels','de','amb','per','una','uns','unes','que','com','vers','edicio','divulgativa','documental','historia','llibre','versio','final','copia']);
+    const words = s => norm(s).split(' ').filter(w => w.length >= 3 && !stop.has(w));
+
     const targetFile = norm(fileName);
-    const targetTitle = norm(firstLine).slice(0, 80);
+    const targetTitle = norm(firstLine).slice(0, 100);
+    const targetWords = new Set([...words(fileName), ...words(firstLine.slice(0, 120))]);
     if (!targetFile && !targetTitle) return null;
 
     const files = await cloud.listStories();
-    const match = files.find(f => {
+    if (!files.length) return null;
+
+    // 1. Coincidència directa o per subcadena
+    let match = files.find(f => {
       const fn = norm(f.name);
       if (!fn) return false;
       return (targetFile && (fn === targetFile || fn.includes(targetFile) || targetFile.includes(fn)))
         || (targetTitle && targetTitle.length >= 6 && (fn === targetTitle || fn.includes(targetTitle) || targetTitle.includes(fn)));
     });
+
+    // 2. Coincidència intel·ligent per paraules clau compartides (p. ex. si el títol de Gemini és més curt que el nom del .docx)
+    if (!match && targetWords.size >= 2) {
+      let bestScore = 0;
+      for (const f of files) {
+        const fw = words(f.name);
+        if (!fw.length) continue;
+        const shared = fw.filter(w => targetWords.has(w)).length;
+        const ratio = shared / Math.min(fw.length, targetWords.size);
+        if (shared >= 2 && ratio >= 0.45 && (shared * 10 + ratio) > bestScore) {
+          bestScore = shared * 10 + ratio;
+          match = f;
+        }
+      }
+    }
+
     if (!match) return null;
     currentId = match.id;
     onProgress(`Recuperant «${match.name.replace(/\.cartograf\.json$/, '')}» de Google Drive…`);
