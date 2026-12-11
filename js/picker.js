@@ -137,24 +137,32 @@ async function artic(q, limit = 25) {
 
 // Google Custom Search JSON API (oficial, 100 cerques gratuïtes/dia amb clau pròpia + motor cx)
 export function googleCseConfig() {
-  return {
-    key: (localStorage.getItem('google-cse-key') || '').trim(),
-    cx: (localStorage.getItem('google-cse-cx') || '').trim(),
-  };
+  const rawKey = (localStorage.getItem('google-cse-key') || '').trim().replace(/^["']|["']$/g, '');
+  let rawCx = (localStorage.getItem('google-cse-cx') || '').trim().replace(/^["']|["']$/g, '');
+  // Si l'usuari ha enganxat l'URL o l'script sencer de Google CSE, n'extraiem només l'ID cx
+  const m = rawCx.match(/(?:[?&]cx=|cx=)([a-zA-Z0-9:_-]+)/);
+  if (m) rawCx = m[1];
+  return { key: rawKey, cx: rawCx };
 }
 export const hasGoogleCse = () => { const c = googleCseConfig(); return !!(c.key && c.cx); };
 
 async function googleImages(q, pages = 2) {
   const { key, cx } = googleCseConfig();
   if (!key || !cx) return [];
+  const cleanQ = String(q || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!cleanQ) return [];
   const out = [];
   for (let p = 0; p < pages; p++) {
     const start = 1 + p * 10;
-    const u = `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(key)}&cx=${encodeURIComponent(cx)}&searchType=image&num=10&start=${start}&safe=active&q=${encodeURIComponent(q)}`;
+    const u = `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(key)}&cx=${encodeURIComponent(cx)}&searchType=image&num=10&start=${start}&q=${encodeURIComponent(cleanQ)}`;
     const r = await fetch(u);
     if (!r.ok) {
+      if (p > 0 && out.length) break; // Si la pàgina 1 ja ha funcionat, retorna els resultats obtinguts
       let msg = 'HTTP ' + r.status;
       try { msg = (await r.json()).error?.message || msg; } catch { /* res */ }
+      if (/invalid argument/i.test(msg)) {
+        msg += ' — Comprova a programmablesearchengine.google.com que «Cerca d\'imatges» i «Cerca a tot el web» estiguin activades i que l\'ID del motor (cx) sigui correcte.';
+      }
       throw new Error('Google Custom Search: ' + msg);
     }
     const j = await r.json();
@@ -166,7 +174,7 @@ async function googleImages(q, pages = 2) {
         src: thumb,
         full: it.link,
         crop: [it.link, thumb].filter(Boolean),
-        title: (it.title || q).slice(0, 100),
+        title: (it.title || cleanQ).slice(0, 100),
         credit: [it.displayLink, 'Google Imatges'].filter(Boolean).join(' · '),
         meta: { artwork: false, title: (it.title || '').slice(0, 100), artist: '', date: '', museum: it.displayLink || '', desc: (it.snippet || '').slice(0, 200) },
       });
