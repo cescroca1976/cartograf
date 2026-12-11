@@ -59,27 +59,28 @@ function pcmBase64ToFloat32(b64) {
 
 /**
  * Talla un PCM continu (generat amb 1 sola crida per a múltiples frases) en segments per frase,
- * ajustant cada punt de tall al silenci de mínima energia més proper (±0,65 s).
+ * ajustant cada punt de tall al silenci de mínima energia més proper (±1,3 s) amb marge suau
+ * per evitar tallar paraules entre paràgrafs.
  */
 function slicePcmByTexts(pcm, sampleRate, texts) {
   if (texts.length <= 1) return [pcm];
-  const weights = texts.map(t => Math.max(8, t.length + 14));
+  const weights = texts.map(t => Math.max(10, t.length + 18));
   const totalW = weights.reduce((a, b) => a + b, 0);
   const cuts = [0];
   let acc = 0;
-  const searchRadius = Math.floor(sampleRate * 0.65);
-  const win = Math.floor(sampleRate * 0.04); // finestra de 40 ms
+  const searchRadius = Math.floor(sampleRate * 1.3);
+  const win = Math.floor(sampleRate * 0.08); // finestra de 80 ms per detectar pauses reals entre frases
 
   for (let i = 0; i < texts.length - 1; i++) {
     acc += weights[i];
     const est = Math.floor((acc / totalW) * pcm.length);
-    const prev = cuts[cuts.length - 1] + Math.floor(sampleRate * 0.2);
+    const prev = cuts[cuts.length - 1] + Math.floor(sampleRate * 0.25);
     const lo = Math.max(prev, est - searchRadius);
     const hi = Math.min(pcm.length - win - 1, est + searchRadius);
     let bestPos = Math.max(prev, Math.min(pcm.length - 1, est));
     let bestEnergy = Infinity;
     if (hi > lo) {
-      const step = Math.max(1, Math.floor(win / 2));
+      const step = Math.max(1, Math.floor(win / 3));
       for (let p = lo; p <= hi; p += step) {
         let e = 0;
         for (let k = 0; k < win; k += 4) {
@@ -404,10 +405,13 @@ export class Narrator {
     }
     if (!missing.length) return;
 
-    // Agrupa el text en blocs molt grans (~12.000 caràcters = ~10 min d'àudio en 1 sola petició!).
-    // Nota: l'API Gemini TTS té un límit màxim de sortida d'~10 min per crida; un documental curt es fa en 1 sola crida,
-    // i un documental d'1 hora en només ~4-5 blocs sense bloquejar la reproducció!
-    const MAX_CHARS = 12000;
+    // Si la primera frase que toca llegir JA està a memòria cau (p. ex. en fer Pausa → Reproduir),
+    // no bloquegis MAI la reproducció: deixa que la resta es generi en segon pla!
+    const firstAlreadyReady = this._cache.has(`${voiceName}|${lang}|${spokenList[0]}`);
+    if (firstAlreadyReady && this._bgRunning) return;
+
+    // Blocs equilibrats (~3.600 caràcters ≈ 2-3 min): precisió molt alta al tall de silencis i arrencada ràpida
+    const MAX_CHARS = 3600;
     const batches = [];
     let cur = [], curLen = 0;
     for (const s of missing) {
@@ -437,26 +441,34 @@ export class Narrator {
       return res.model;
     };
 
-    // Genera NOMÉS el primer bloc ara per començar a reproduir de seguida (sense esperar els altres!)
-    this.onstatus?.(batches.length === 1
-      ? `Generant la veu completa en 1 sola petició (${voiceName})…`
-      : `Generant bloc 1/${batches.length} d'àudio (${voiceName})…`);
-    const m0 = await runBatch(0);
-    if (!m0) return;
-    this.onstatus?.(batches.length === 1
-      ? `✓ Veu completa generada en 1 sola petició (${m0}).`
-      : `✓ Bloc 1/${batches.length} llest (${m0}). Reproduint mentre es genera la resta en segon pla…`);
+    let startBgIdx = 0;
+    if (!firstAlreadyReady) {
+      this.onstatus?.(batches.length === 1
+        ? `Generant la veu completa (${voiceName})…`
+        : `Preparant l'inici de l'àudio (${voiceName})…`);
+      const m0 = await runBatch(0);
+      if (!m0) return;
+      startBgIdx = 1;
+      this.onstatus?.(batches.length === 1
+        ? `✓ Veu completa llesta (${m0}).`
+        : `✓ Reproduint (${m0}) mentre es prepara la resta en segon pla…`);
+    }
 
-    // La resta de blocs (si n'hi ha) es generen en segon pla amb pausa entre crides per no saturar RPM
-    if (batches.length > 1) {
+    // Genera la resta de blocs en segon pla (un sol fil actiu, mai duplicat en fer Pausa/Reproduir)
+    if (startBgIdx < batches.length) {
       const bgToken = this._bgToken = Symbol();
+      this._bgRunning = true;
       (async () => {
-        for (let bi = 1; bi < batches.length; bi++) {
-          if (this._bgToken !== bgToken || !this._canUseGemini()) break;
-          await new Promise(res => setTimeout(res, 6000));
-          if (this._bgToken !== bgToken || !this._canUseGemini()) break;
-          const ok = await runBatch(bi);
-          if (!ok) break;
+        try {
+          for (let bi = startBgIdx; bi < batches.length; bi++) {
+            if (this._bgToken !== bgToken || !this._canUseGemini()) break;
+            await new Promise(res => setTimeout(res, 6000));
+            if (this._bgToken !== bgToken || !this._canUseGemini()) break;
+            const ok = await runBatch(bi);
+            if (!ok) break;
+          }
+        } finally {
+          if (this._bgToken === bgToken) this._bgRunning = false;
         }
       })();
     }
