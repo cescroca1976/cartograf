@@ -369,13 +369,90 @@ function wireControls() {
   if ($('#btn-gen-voice')) $('#btn-gen-voice').onclick = triggerManualVoiceGen;
   if ($('#btn-gen-voice-cfg')) $('#btn-gen-voice-cfg').onclick = triggerManualVoiceGen;
   if ($('#btn-gen-voice-top')) $('#btn-gen-voice-top').onclick = triggerManualVoiceGen;
-  const clearVoiceCache = async () => {
+  const openCacheManager = async () => {
     if (ctl()?.playing) ctl().pause();
-    await narrator.clearAudioCache();
-    toast('✓ Memòria cau d\'àudio esborrada! La història i les imatges es mantenen intactes; prem ▶ Reproduir o 🎙 Genera veu per regenerar l\'àudio.', 7000);
+    const { listCachedStories, deleteCachedStory } = await import('./editor.js');
+    let dlg = $('#cache-mgr');
+    if (!dlg) {
+      dlg = document.createElement('div');
+      dlg.id = 'cache-mgr';
+      dlg.className = 'glass';
+      dlg.style.cssText = 'position:fixed;inset:50% auto auto 50%;transform:translate(-50%,-50%);z-index:60;width:min(540px,92vw);max-height:80vh;overflow:auto;padding:18px 20px;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.75);color:#f3ebd8';
+      document.body.appendChild(dlg);
+    }
+    const collectTexts = (st) => {
+      const out = [];
+      if (st?.doc?.blocks?.length) {
+        for (const bl of st.doc.blocks) {
+          const parts = String(bl.text || '').match(/[^.!?…]+[.!?…]*/g) || [bl.text];
+          for (const p of parts) if (p.trim()) out.push(p.trim());
+        }
+      }
+      for (const ev of (st?.events || [])) {
+        const t = ev.narration || [ev.title, ev.text].filter(Boolean).join('. ');
+        if (t) out.push(t);
+      }
+      return out;
+    };
+    const render = async () => {
+      const items = await listCachedStories();
+      const curTitle = player?.story?.title || 'Documental actual';
+      dlg.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+          <b style="font-size:17px;color:#f5c84c">🗑 Gestiona vídeos i àudio en local</b>
+          <button id="cm-close" class="pill-btn glass" style="padding:4px 10px">✕ Tanca</button>
+        </div>
+        <div style="padding:10px 12px;border:1px solid rgba(255,215,150,.22);border-radius:10px;margin-bottom:14px;background:rgba(255,255,255,.04)">
+          <div style="font-size:13px;margin-bottom:8px"><b>Obert ara:</b> ${escapeHtml(curTitle)}</div>
+          <button id="cm-clear-cur-audio" class="pill-btn glass" style="width:100%">🔊 Esborra només l'àudio d'aquest vídeo (manté imatges i la resta de vídeos)</button>
+        </div>
+        <div style="font-size:12px;color:#d6cbb5;margin-bottom:8px;text-transform:uppercase;letter-spacing:.08em">Vídeos / històries desats en aquest dispositiu (${items.length})</div>
+        <div id="cm-list" style="display:flex;flex-direction:column;gap:8px">
+          ${items.length ? items.map(it => {
+            const dt = it.ts ? new Date(it.ts).toLocaleDateString('ca-ES', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+            const nEv = it.story?.events?.length || 0;
+            return `<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid rgba(255,255,255,.12);border-radius:10px;background:rgba(0,0,0,.22)">
+              <div style="flex:1;min-width:0">
+                <div style="font-weight:600;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(it.story.title || 'Sense títol')}</div>
+                <div style="font-size:11.5px;color:#b8ad96">${nEv} escenes · ${dt}</div>
+              </div>
+              <button class="pill-btn glass cm-del-aud" data-k="${escapeHtml(it.k)}" title="Esborra només l'àudio d'aquest vídeo">🔊✕</button>
+              <button class="pill-btn glass cm-del-all" data-k="${escapeHtml(it.k)}" style="border-color:rgba(255,100,100,.45);color:#ffb3b3" title="Esborra aquest vídeo i el seu àudio">🗑 Esborra</button>
+            </div>`;
+          }).join('') : '<div style="font-size:13px;color:#b8ad96;padding:8px">No hi ha cap vídeo desat a la memòria cau local d\'aquest dispositiu.</div>'}
+        </div>`;
+      dlg.hidden = false;
+      dlg.querySelector('#cm-close').onclick = () => { dlg.hidden = true; };
+      dlg.querySelector('#cm-clear-cur-audio').onclick = async () => {
+        const texts = director?.active && director.sent?.length ? director.sent.flat() : collectTexts(player?.story);
+        await narrator.clearAudioForTexts(texts, player?.story?.lang || 'ca');
+        toast(`✓ Àudio esborrat només per a «${curTitle}». Prem ▶ Reproduir o 🎙 Genera veu per regenerar-lo.`, 6500);
+      };
+      dlg.querySelectorAll('.cm-del-aud').forEach(btn => {
+        btn.onclick = async () => {
+          const it = items.find(x => x.k === btn.dataset.k);
+          if (!it) return;
+          await narrator.clearAudioForTexts(collectTexts(it.story), it.story.lang || 'ca');
+          toast(`✓ Àudio esborrat només per a «${it.story.title}».`, 5000);
+        };
+      });
+      dlg.querySelectorAll('.cm-del-all').forEach(btn => {
+        btn.onclick = async () => {
+          const it = items.find(x => x.k === btn.dataset.k);
+          if (!it) return;
+          if (!confirm(`Segur que vols esborrar «${it.story.title}» de la memòria cau local? (La resta de vídeos NO es tocaran.)`)) return;
+          await narrator.clearAudioForTexts(collectTexts(it.story), it.story.lang || 'ca');
+          await deleteCachedStory(it.k);
+          await dropEdited(editKey(it.story, storySrc));
+          toast(`✓ «${it.story.title}» esborrat de la memòria cau local.`, 5000);
+          render();
+        };
+      });
+    };
+    await render();
   };
-  if ($('#btn-clear-voice-top')) $('#btn-clear-voice-top').onclick = clearVoiceCache;
-  if ($('#btn-clear-voice-cfg')) $('#btn-clear-voice-cfg').onclick = clearVoiceCache;
+  if ($('#btn-clear-voice-top')) $('#btn-clear-voice-top').onclick = openCacheManager;
+  if ($('#btn-clear-voice-cfg')) $('#btn-clear-voice-cfg').onclick = openCacheManager;
   if ($('#btn-test-voice')) {
     $('#btn-test-voice').onclick = async () => {
       const btn = $('#btn-test-voice');

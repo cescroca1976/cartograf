@@ -58,7 +58,7 @@ async function putCachedStory(k, story) {
     console.log('Història completa desada a memòria cau local (IndexedDB).');
   } catch (e) { console.warn('putCachedStory error:', e); }
 }
-async function listCachedStories() {
+export async function listCachedStories() {
   try {
     const db = await openStoryDb();
     const all = await new Promise(res => {
@@ -72,6 +72,17 @@ async function listCachedStories() {
       .sort((a, b) => (b.ts || 0) - (a.ts || 0))
       .filter(x => { const id = (x.story.title || '') + '|' + x.story.events.length; if (seen.has(id)) return false; seen.add(id); return true; });
   } catch { return []; }
+}
+export async function deleteCachedStory(k) {
+  try {
+    const db = await openStoryDb();
+    await new Promise(res => {
+      const tx = db.transaction(STORY_STORE, 'readwrite');
+      tx.objectStore(STORY_STORE).delete(k);
+      tx.oncomplete = tx.onerror = () => res();
+    });
+    return true;
+  } catch { return false; }
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));

@@ -172,12 +172,21 @@ async function idbPutClip(k, clip) {
     });
   } catch { /* res */ }
 }
-async function idbClearClips() {
+async function idbDeleteClipsMatching(spokenSet) {
   try {
     const db = await openAudioDb();
     await new Promise(res => {
       const tx = db.transaction(AUDIO_STORE, 'readwrite');
-      tx.objectStore(AUDIO_STORE).clear();
+      const store = tx.objectStore(AUDIO_STORE);
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) return;
+        const parts = String(cur.key || '').split('|');
+        const txt = parts.slice(2).join('|');
+        if (spokenSet.has(txt)) cur.delete();
+        cur.continue();
+      };
       tx.oncomplete = tx.onerror = () => res();
     });
   } catch { /* res */ }
@@ -827,12 +836,16 @@ export class Narrator {
     this.synth?.resume();
   }
 
-  async clearAudioCache() {
+  async clearAudioForTexts(rawTexts, lang = 'ca') {
     this.cancel();
     this._bgToken = Symbol();
     this._bgRunning = false;
-    this._cache.clear();
-    await idbClearClips();
+    const spokenSet = new Set((rawTexts || []).map(t => speechText(t, lang)).filter(Boolean));
+    for (const k of [...this._cache.keys()]) {
+      const txt = k.split('|').slice(2).join('|');
+      if (spokenSet.has(txt)) this._cache.delete(k);
+    }
+    await idbDeleteClipsMatching(spokenSet);
   }
 
   cancel() {
