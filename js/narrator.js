@@ -461,6 +461,17 @@ export class Narrator {
     return null;
   }
 
+  _cacheSet(k, clip) {
+    if (this._cache.has(k)) this._cache.delete(k);
+    this._cache.set(k, clip);
+    // Límit estricte a RAM (màx. 6 clips, ~3 MB) per evitar OOM a Chromecast HD (1,5 GB RAM);
+    // la resta continua desada a disc a IndexedDB.
+    while (this._cache.size > 6) {
+      const oldest = this._cache.keys().next().value;
+      this._cache.delete(oldest);
+    }
+  }
+
   /** Crida el servidor local del PC (Matxa-TTS v2 / StyleTTS2 Catalan) i retorna { b64, sampleRate }. */
   async _fetchLocalAudio(textToSpeak, voiceId, signal) {
     const tCtrl = new AbortController();
@@ -526,10 +537,7 @@ export class Narrator {
       const ck = `${voiceKey}|${lang}|${s}`;
       if (this._cache.has(ck)) continue;
       const fromDb = await idbGetClip(ck);
-      if (fromDb?.b64) {
-        this._cache.set(ck, { b64: fromDb.b64, sampleRate: fromDb.sampleRate || 24000 });
-        continue;
-      }
+      if (fromDb?.b64) continue; // ja és a disc (IndexedDB), no cal carregar-lo tot a RAM!
       if (!missing.includes(s)) missing.push(s);
     }
     if (!missing.length) {
@@ -559,8 +567,8 @@ export class Narrator {
         if (!res?.b64) return false;
         const ck = `${voiceKey}|${lang}|${batch[0]}`;
         const clip = { b64: res.b64, sampleRate: res.sampleRate };
-        this._cache.set(ck, clip);
-        idbPutClip(ck, clip);
+        if (!forceAll && bi < 3) this._cacheSet(ck, clip);
+        await idbPutClip(ck, clip);
         return res.model;
       }
       if (!this._canUseGemini()) return false;
@@ -572,8 +580,8 @@ export class Narrator {
       for (let i = 0; i < batch.length; i++) {
         const ck = `${voiceKey}|${lang}|${batch[i]}`;
         const clip = { b64: int16ToBase64(slices[i]), sampleRate: res.sampleRate };
-        this._cache.set(ck, clip);
-        idbPutClip(ck, clip);
+        if (!forceAll && bi === 0 && i < 3) this._cacheSet(ck, clip);
+        await idbPutClip(ck, clip);
       }
       return res.model;
     };
@@ -614,11 +622,12 @@ export class Narrator {
     if (startBgIdx < batches.length) {
       const bgToken = this._bgToken = Symbol();
       this._bgRunning = true;
+      const maxBg = isLocal ? Math.min(batches.length, startBgIdx + 10) : batches.length;
       (async () => {
         try {
-          for (let bi = startBgIdx; bi < batches.length; bi++) {
+          for (let bi = startBgIdx; bi < maxBg; bi++) {
             if (this._bgToken !== bgToken || (!isLocal && !this._canUseGemini())) break;
-            if (!isLocal) await new Promise(res => setTimeout(res, 6000));
+            await new Promise(res => setTimeout(res, isLocal ? 1200 : 6000));
             if (this._bgToken !== bgToken || (!isLocal && !this._canUseGemini())) break;
             const ok = await runBatch(bi);
             if (!ok) break;
@@ -639,7 +648,7 @@ export class Narrator {
       const fromDb = await idbGetClip(cacheKey);
       if (fromDb?.b64) {
         clip = { b64: fromDb.b64, sampleRate: fromDb.sampleRate || 24000 };
-        this._cache.set(cacheKey, clip);
+        this._cacheSet(cacheKey, clip);
       }
     }
     if (!clip) {
@@ -651,7 +660,7 @@ export class Narrator {
           : await this._fetchGeminiAudio(spoken, lang, voiceKey, ctrl.signal);
         if (!res?.b64 || this.token !== token) return false;
         clip = { b64: res.b64, sampleRate: res.sampleRate };
-        this._cache.set(cacheKey, clip);
+        this._cacheSet(cacheKey, clip);
         idbPutClip(cacheKey, clip);
       } finally {
         if (this._abort === ctrl) this._abort = null;
