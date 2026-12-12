@@ -369,6 +369,25 @@ function wireControls() {
   if ($('#btn-gen-voice')) $('#btn-gen-voice').onclick = triggerManualVoiceGen;
   if ($('#btn-gen-voice-cfg')) $('#btn-gen-voice-cfg').onclick = triggerManualVoiceGen;
   if ($('#btn-gen-voice-top')) $('#btn-gen-voice-top').onclick = triggerManualVoiceGen;
+  if ($('#btn-test-voice')) {
+    $('#btn-test-voice').onclick = async () => {
+      const btn = $('#btn-test-voice');
+      const sel = $('#sel-voice-top') || $('#sel-voice');
+      const label = sel?.selectedOptions?.[0]?.textContent || 'la veu seleccionada';
+      if (ctl()?.playing) ctl().pause();
+      btn.disabled = true; btn.textContent = '🔊 Provant…';
+      toast(`🔊 Provant ${label}…`, 5000);
+      try {
+        const lang = player?.story?.lang || 'ca';
+        const sample = lang === 'ca'
+          ? 'Hola! Aquesta és una prova de veu per a Cartògraf. L\'any 1137 va néixer la Corona d\'Aragó.'
+          : 'Hola! Esta es una prueba de voz para Cartògraf.';
+        await narrator.speak(sample, lang);
+      } finally {
+        btn.disabled = false; btn.textContent = '🔊 Prova';
+      }
+    };
+  }
 
   // Editar o esborrar l'any que surt a la dreta en clicar-hi a sobre
   const yearEl = $('#year');

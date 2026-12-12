@@ -218,7 +218,9 @@ export class Narrator {
     this._cache = new Map();
     this._ttsModels = null;
     this._geminiDisabledUntil = 0;
-    this.localUrl = (localStorage.getItem('local-tts-url') || LOCAL_TTS_URL_DEFAULT).replace(/\/+$/, '');
+    const qLocal = new URLSearchParams(location.search).get('localTts');
+    if (qLocal) { try { localStorage.setItem('local-tts-url', qLocal); } catch { /* res */ } }
+    this.localUrl = (qLocal || localStorage.getItem('local-tts-url') || LOCAL_TTS_URL_DEFAULT).replace(/\/+$/, '');
     this.localOnline = false;
     this._localCatalog = LOCAL_TTS_VOICES;
     if (this.synth) {
