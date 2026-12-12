@@ -309,16 +309,34 @@ function wireControls() {
   $('#chk-stop').onchange = e => { player.stopAtEvents = e.target.checked; $('#chk-stop2').checked = e.target.checked; };
   $('#rng-relief').oninput = e => { const v = Number(e.target.value); $('#relief-val').textContent = '×' + v; hmap.setTerrain(v); };
   $('#rng-rate').oninput = e => { narrator.rate = Number(e.target.value); $('#rate-val').textContent = narrator.rate.toFixed(2); };
-  $('#sel-voice').onchange = e => narrator.setVoice(e.target.value);
+  $('#sel-voice').onchange = e => {
+    narrator.setVoice(e.target.value);
+    if ($('#sel-voice-top')) $('#sel-voice-top').value = e.target.value;
+  };
+  if ($('#sel-voice-top')) {
+    $('#sel-voice-top').onchange = e => {
+      narrator.setVoice(e.target.value);
+      if ($('#sel-voice')) $('#sel-voice').value = e.target.value;
+      toast('Veu seleccionada: ' + (e.target.selectedOptions?.[0]?.textContent || e.target.value), 3500);
+    };
+  }
   narrator.onvoices = fillVoices;
   narrator.onstatus = msg => toast(msg);
 
-  // Botó manual «🎙 Genera veu API» (tant a la barra d'edició com a Opcions)
+  // Botó manual «🎙 Genera veu» (PC local gratuït o Gemini API)
   const triggerManualVoiceGen = async () => {
     const story = player?.story;
     if (!story) return toast('No hi ha cap història oberta.');
-    if (!localStorage.getItem('gemini-key')) {
-      return toast('Falta la clau de Gemini. Inicia sessió a ☁ Drive o enganxa-la a l\'editor.', 7000);
+    const curVoice = narrator.bestVoice(story.lang);
+    const wantsLocal = narrator.voiceURI?.startsWith('local:') || curVoice?.isLocal;
+    if (!wantsLocal && !localStorage.getItem('gemini-key')) {
+      const okLocal = await narrator.probeLocalServer();
+      if (okLocal) {
+        narrator.setVoice('local:matxa:grau');
+        fillVoices();
+      } else {
+        return toast('Falta la clau de Gemini o engegar el servidor TTS local (start_local_tts.bat).', 7000);
+      }
     }
     if (ctl()?.playing) ctl().pause();
     const texts = [];
@@ -337,7 +355,7 @@ function wireControls() {
     if (!texts.length) return toast('Aquesta història no té text per narrar.');
     const b1 = $('#btn-gen-voice'), b2 = $('#btn-gen-voice-cfg'), b3 = $('#btn-gen-voice-top');
     if (b1) { b1.disabled = true; b1.textContent = '🎙 Generant…'; }
-    if (b2) { b2.disabled = true; b2.textContent = '🎙 Generant veu API…'; }
+    if (b2) { b2.disabled = true; b2.textContent = '🎙 Generant veu…'; }
     if (b3) { b3.disabled = true; b3.textContent = '🎙 Generant…'; }
     try {
       await narrator.prepareTexts(texts, story.lang, { forceAll: true });
@@ -345,7 +363,7 @@ function wireControls() {
     } finally {
       if (b1) { b1.disabled = false; b1.textContent = '🎙 Genera veu API'; }
       if (b2) { b2.disabled = false; b2.textContent = '🎙 Genera tota la veu per API (Gemini)'; }
-      if (b3) { b3.disabled = false; b3.textContent = '🎙 Genera veu API'; }
+      if (b3) { b3.disabled = false; b3.textContent = '🎙 Genera veu'; }
     }
   };
   if ($('#btn-gen-voice')) $('#btn-gen-voice').onclick = triggerManualVoiceGen;
@@ -473,12 +491,15 @@ function wireControls() {
 
 function fillVoices() {
   if (!player?.story || !narrator) return;
-  const sel = $('#sel-voice');
   const vs = narrator.voicesFor(player.story.lang);
   const best = narrator.bestVoice(player.story.lang);
-  sel.innerHTML = vs.length
-    ? vs.map(v => `<option value="${escapeHtml(v.voiceURI)}" ${best && v.voiceURI === best.voiceURI ? 'selected' : ''}>${escapeHtml(v.name)} (${v.lang})</option>`).join('')
+  const html = vs.length
+    ? vs.map(v => `<option value="${escapeHtml(v.voiceURI)}" ${best && v.voiceURI === best.voiceURI ? 'selected' : ''}>${escapeHtml(v.name)}${v.isLocal || v.isGemini ? '' : ' (' + v.lang + ')'}</option>`).join('')
     : '<option value="">Cap veu per a aquest idioma en aquest navegador</option>';
+  const sel = $('#sel-voice');
+  if (sel) sel.innerHTML = html;
+  const selTop = $('#sel-voice-top');
+  if (selTop) selTop.innerHTML = html;
 }
 
 async function openEditor() {

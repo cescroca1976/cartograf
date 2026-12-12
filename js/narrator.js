@@ -17,6 +17,20 @@ const DEFAULT_TTS_MODELS = [
   'gemini-2.5-pro-preview-tts',
 ];
 
+const LOCAL_TTS_URL_DEFAULT = 'http://127.0.0.1:8799';
+const LOCAL_TTS_VOICES = [
+  { id: 'local:matxa:grau',      label: '💻 Grau · Matxa v2 (Català Central, Home)' },
+  { id: 'local:styletts2:grau',  label: '💻 Grau · StyleTTS2 (Català Central, Home)' },
+  { id: 'local:styletts2:enric', label: '💻 Enric · StyleTTS2 (Català Central, Home)' },
+  { id: 'local:styletts2:quim',  label: '💻 Quim · StyleTTS2 (Balear, Home)' },
+  { id: 'local:styletts2:pere',  label: '💻 Pere · StyleTTS2 (Nord-occidental, Home)' },
+  { id: 'local:styletts2:lluc',  label: '💻 Lluc · StyleTTS2 (Valencià, Home)' },
+  { id: 'local:matxa:quim',      label: '💻 Quim · Matxa v2 (Balear, Home)' },
+  { id: 'local:matxa:pere',      label: '💻 Pere · Matxa v2 (Nord-occidental, Home)' },
+  { id: 'local:matxa:lluc',      label: '💻 Lluc · Matxa v2 (Valencià, Home)' },
+  { id: 'local:matxa:elia',      label: '💻 Elia · Matxa v2 (Català Central, Dona)' },
+];
+
 const GEMINI_VOICES = [
   { id: 'Orus',      label: 'Gemini · Orus (masculina, documental)' },
   { id: 'Charon',    label: 'Gemini · Charon (masculina, greu)' },
@@ -55,6 +69,27 @@ function pcmBase64ToFloat32(b64) {
   const out = new Float32Array(i16.length);
   for (let i = 0; i < i16.length; i++) out[i] = i16[i] / 32768;
   return out;
+}
+
+/** Extreu sampleRate i Int16Array PCM d'un ArrayBuffer WAV (PCM_16 mono). */
+function parseWavBuffer(ab) {
+  const dv = new DataView(ab);
+  const sampleRate = dv.byteLength >= 28 ? dv.getUint32(24, true) : 22050;
+  let off = 12;
+  while (off + 8 <= dv.byteLength) {
+    const id = String.fromCharCode(dv.getUint8(off), dv.getUint8(off + 1), dv.getUint8(off + 2), dv.getUint8(off + 3));
+    const size = dv.getUint32(off + 4, true);
+    if (id === 'data') {
+      const start = off + 8;
+      const len = Math.min(size, dv.byteLength - start);
+      const n = Math.floor(len / 2);
+      const pcm = new Int16Array(n);
+      for (let i = 0; i < n; i++) pcm[i] = dv.getInt16(start + i * 2, true);
+      return { pcm, sampleRate };
+    }
+    off += 8 + size + (size % 2);
+  }
+  return null;
 }
 
 /**
@@ -183,15 +218,54 @@ export class Narrator {
     this._cache = new Map();
     this._ttsModels = null;
     this._geminiDisabledUntil = 0;
+    this.localUrl = (localStorage.getItem('local-tts-url') || LOCAL_TTS_URL_DEFAULT).replace(/\/+$/, '');
+    this.localOnline = false;
+    this._localCatalog = LOCAL_TTS_VOICES;
     if (this.synth) {
       const load = () => { this.voices = this.synth.getVoices(); this.onvoices?.(this.voices); };
       load();
       this.synth.addEventListener?.('voiceschanged', load);
     }
     window.addEventListener('cartograf:gemini-key', () => { this._ttsModels = null; this.onvoices?.(this.voices); });
+    this.probeLocalServer();
   }
 
-  get available() { return !!this.synth || !!getKey() || !!window.AndroidAudio; }
+  get available() { return !!this.synth || !!getKey() || !!window.AndroidAudio || this.localOnline; }
+
+  async probeLocalServer() {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 1500);
+    try {
+      const r = await fetch(`${this.localUrl}/health`, { signal: ctrl.signal });
+      if (r.ok) {
+        const j = await r.json();
+        if (j?.ok) {
+          this.localOnline = true;
+          if (Array.isArray(j.voices) && j.voices.length) {
+            this._localCatalog = j.voices.map(v => ({ id: v.id, label: v.name }));
+          }
+          this.onvoices?.(this.voices);
+          return true;
+        }
+      }
+    } catch { /* servidor local no arrencat */ }
+    finally { clearTimeout(t); }
+    this.localOnline = false;
+    return false;
+  }
+
+  _localVoiceObjects(lang) {
+    const short = (LANGS[lang] || lang || 'ca').slice(0, 2).toLowerCase();
+    if (short !== 'ca') return [];
+    return this._localCatalog.map(v => ({
+      name: v.label,
+      lang: 'ca-ES',
+      voiceURI: v.id,
+      localService: true,
+      isLocal: true,
+      localId: v.id,
+    }));
+  }
 
   _audioCtx() {
     if (!this._ctx) {
@@ -244,10 +318,14 @@ export class Narrator {
   bestVoice(lang) {
     const want = (LANGS[lang] || lang || 'ca-ES').toLowerCase();
     const short = want.slice(0, 2);
+    const lVoices = this._localVoiceObjects(lang);
     const gVoices = this._geminiVoiceObjects(lang);
 
     if (this.voiceURI) {
-      if (this.voiceURI.startsWith('gemini:')) {
+      if (this.voiceURI.startsWith('local:')) {
+        const lv = lVoices.find(v => v.voiceURI === this.voiceURI);
+        if (lv) return lv;
+      } else if (this.voiceURI.startsWith('gemini:')) {
         const gv = gVoices.find(v => v.voiceURI === this.voiceURI);
         if (gv && this._canUseGemini()) return gv;
       } else {
@@ -256,6 +334,7 @@ export class Narrator {
       }
     }
 
+    if (this.localOnline && lVoices.length) return lVoices[0];
     if (this._canUseGemini()) return gVoices[0];
 
     const cands = this.voices.filter(v => v.lang.toLowerCase().replace('_', '-').startsWith(short));
@@ -267,8 +346,8 @@ export class Narrator {
 
   voicesFor(lang) {
     const short = (LANGS[lang] || lang || 'ca').slice(0, 2).toLowerCase();
-    const local = this.voices.filter(v => v.lang.toLowerCase().startsWith(short));
-    return [...this._geminiVoiceObjects(lang), ...local];
+    const browserVoices = this.voices.filter(v => v.lang.toLowerCase().startsWith(short));
+    return [...this._localVoiceObjects(lang), ...this._geminiVoiceObjects(lang), ...browserVoices];
   }
 
   setVoice(uri) {
@@ -380,27 +459,69 @@ export class Narrator {
     return null;
   }
 
+  /** Crida el servidor local del PC (Matxa-TTS v2 / StyleTTS2 Catalan) i retorna { b64, sampleRate }. */
+  async _fetchLocalAudio(textToSpeak, voiceId, signal) {
+    const tCtrl = new AbortController();
+    const timer = setTimeout(() => tCtrl.abort(), 120000);
+    const onExtAbort = () => tCtrl.abort();
+    signal?.addEventListener?.('abort', onExtAbort, { once: true });
+    try {
+      const r = await fetch(`${this.localUrl}/tts`, {
+        method: 'POST',
+        signal: tCtrl.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: textToSpeak, voice: voiceId, rate: 1.0 }),
+      });
+      if (!r.ok) {
+        let msg = `HTTP ${r.status}`;
+        try { msg = (await r.json()).error || msg; } catch { /* res */ }
+        this.onstatus?.(`⚠ Error del servidor TTS local: ${msg}`);
+        return null;
+      }
+      const ab = await r.arrayBuffer();
+      const parsed = parseWavBuffer(ab);
+      if (!parsed?.pcm?.length) return null;
+      this.localOnline = true;
+      return { b64: int16ToBase64(parsed.pcm), sampleRate: parsed.sampleRate, model: voiceId };
+    } catch (e) {
+      if (signal?.aborted) return null;
+      this.localOnline = false;
+      this.onstatus?.('⚠ No es pot connectar amb el servidor TTS local (127.0.0.1:8799). Executa start_local_tts.bat al PC.');
+      return null;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onExtAbort);
+    }
+  }
+
   /**
    * Pre-genera tot el text d'un documental en blocs i desa cada segment a memòria cau i IndexedDB.
-   * Si `forceAll = true` (botó manual «Genera veu API»), genera tots els blocs pendents en primer pla informant del progrés.
+   * Suporta tant el servidor local gratuït (Matxa v2 / StyleTTS2) com l'API de Gemini TTS.
    */
   async prepareTexts(rawTexts, lang = 'ca', { forceAll = false } = {}) {
     if (!Array.isArray(rawTexts) || !rawTexts.length) return { ok: false, generated: 0, total: 0 };
     if (forceAll) {
       this._geminiDisabledUntil = 0;
-      if (!this.voiceURI || !this.voiceURI.startsWith('gemini:')) {
-        this.setVoice('gemini:Orus');
+      if (!this.voiceURI || (!this.voiceURI.startsWith('local:') && !this.voiceURI.startsWith('gemini:'))) {
+        await this.probeLocalServer();
+        this.setVoice(this.localOnline ? 'local:matxa:grau' : 'gemini:Orus');
       }
     }
-    if ((!this.enabled && !forceAll) || !this._canUseGemini()) return { ok: false, generated: 0, total: 0 };
     const preferred = this.bestVoice(lang);
-    if (!preferred?.isGemini) return { ok: false, generated: 0, total: 0 };
-    const voiceName = preferred.geminiId;
+    const isLocal = !!preferred?.isLocal;
+    if (!isLocal) {
+      if ((!this.enabled && !forceAll) || !this._canUseGemini()) return { ok: false, generated: 0, total: 0 };
+      if (!preferred?.isGemini) return { ok: false, generated: 0, total: 0 };
+    } else if (!this.enabled && !forceAll) {
+      return { ok: false, generated: 0, total: 0 };
+    }
+    const voiceKey = isLocal ? preferred.localId : preferred.geminiId;
+    const voiceLabel = preferred.name;
 
     const spokenList = rawTexts.map(t => speechText(t, lang)).filter(Boolean);
     const missing = [];
     for (const s of spokenList) {
-      const ck = `${voiceName}|${lang}|${s}`;
+      const ck = `${voiceKey}|${lang}|${s}`;
       if (this._cache.has(ck)) continue;
       const fromDb = await idbGetClip(ck);
       if (fromDb?.b64) {
@@ -410,36 +531,44 @@ export class Narrator {
       if (!missing.includes(s)) missing.push(s);
     }
     if (!missing.length) {
-      if (forceAll) this.onstatus?.(`✓ Tota la veu API (${voiceName}) ja estava generada i desada a la memòria cau!`);
+      if (forceAll) this.onstatus?.(`✓ Tota la veu (${voiceLabel}) ja estava generada i desada a la memòria cau!`);
       return { ok: true, generated: 0, total: 0, cached: true };
     }
 
-    const firstAlreadyReady = this._cache.has(`${voiceName}|${lang}|${spokenList[0]}`);
+    const firstAlreadyReady = this._cache.has(`${voiceKey}|${lang}|${spokenList[0]}`);
     if (!forceAll && firstAlreadyReady && this._bgRunning) return { ok: true, generated: 0, total: 0 };
 
-    const MAX_CHARS = 3600;
-    const batches = [];
-    let cur = [], curLen = 0;
-    for (const s of missing) {
-      if (cur.length && curLen + s.length + 4 > MAX_CHARS) {
-        batches.push(cur);
-        cur = []; curLen = 0;
+    // En local generem frase per frase (o blocs petits sense límit de quota) per sincronització perfecta
+    const batches = isLocal ? missing.map(s => [s]) : (() => {
+      const MAX_CHARS = 3600, out = [];
+      let cur = [], curLen = 0;
+      for (const s of missing) {
+        if (cur.length && curLen + s.length + 4 > MAX_CHARS) { out.push(cur); cur = []; curLen = 0; }
+        cur.push(s); curLen += s.length + 4;
       }
-      cur.push(s);
-      curLen += s.length + 4;
-    }
-    if (cur.length) batches.push(cur);
+      if (cur.length) out.push(cur);
+      return out;
+    })();
 
     const runBatch = async (bi) => {
-      if (!this._canUseGemini()) return false;
       const batch = batches[bi];
+      if (isLocal) {
+        const res = await this._fetchLocalAudio(batch[0], voiceKey);
+        if (!res?.b64) return false;
+        const ck = `${voiceKey}|${lang}|${batch[0]}`;
+        const clip = { b64: res.b64, sampleRate: res.sampleRate };
+        this._cache.set(ck, clip);
+        idbPutClip(ck, clip);
+        return res.model;
+      }
+      if (!this._canUseGemini()) return false;
       const combined = batch.join('\n\n');
-      const res = await this._fetchGeminiAudio(combined, lang, voiceName);
+      const res = await this._fetchGeminiAudio(combined, lang, voiceKey);
       if (!res?.b64) return false;
       const fullPcm = base64ToInt16(res.b64);
       const slices = slicePcmByTexts(fullPcm, res.sampleRate, batch);
       for (let i = 0; i < batch.length; i++) {
-        const ck = `${voiceName}|${lang}|${batch[i]}`;
+        const ck = `${voiceKey}|${lang}|${batch[i]}`;
         const clip = { b64: int16ToBase64(slices[i]), sampleRate: res.sampleRate };
         this._cache.set(ck, clip);
         idbPutClip(ck, clip);
@@ -448,37 +577,36 @@ export class Narrator {
     };
 
     if (forceAll) {
-      // Mode manual: genera tots els blocs amb progrés visible i pausa breu entre crides
       this._bgToken = Symbol();
       this._bgRunning = false;
       let done = 0, lastModel = '';
       for (let bi = 0; bi < batches.length; bi++) {
-        this.onstatus?.(`🎙 Generant veu API (${voiceName}): bloc ${bi + 1} de ${batches.length}…`);
-        if (bi > 0) await new Promise(res => setTimeout(res, 4000));
+        this.onstatus?.(`🎙 Generant ${isLocal ? 'en local' : 'per API'} (${voiceLabel}): ${bi + 1} de ${batches.length}…`);
+        if (!isLocal && bi > 0) await new Promise(res => setTimeout(res, 4000));
         const m = await runBatch(bi);
         if (!m) break;
         done++;
         lastModel = m;
       }
       if (done === batches.length) {
-        this.onstatus?.(`✓ Tota la veu API generada i desada (${done}/${batches.length} blocs, ${lastModel}). Prem ▶ Reproduir!`);
+        this.onstatus?.(`✓ Tota la veu generada i desada (${done}/${batches.length}, ${voiceLabel}). Prem ▶ Reproduir!`);
       } else if (done > 0) {
-        this.onstatus?.(`⚠ Generats ${done} de ${batches.length} blocs (els fets ja estan desats; la resta usarà veu local o pots reintentar després).`);
+        this.onstatus?.(`⚠ Generats ${done} de ${batches.length} blocs (els fets ja estan desats).`);
       }
       return { ok: done > 0, generated: done, total: batches.length, model: lastModel };
     }
 
     let startBgIdx = 0;
     if (!firstAlreadyReady) {
-      this.onstatus?.(batches.length === 1
-        ? `Generant la veu completa (${voiceName})…`
-        : `Preparant l'inici de l'àudio (${voiceName})…`);
+      this.onstatus?.(isLocal
+        ? `💻 Generant àudio local (${voiceLabel})…`
+        : (batches.length === 1 ? `Generant la veu completa (${voiceKey})…` : `Preparant l'inici de l'àudio (${voiceKey})…`));
       const m0 = await runBatch(0);
       if (!m0) return { ok: false, generated: 0, total: batches.length };
       startBgIdx = 1;
       this.onstatus?.(batches.length === 1
-        ? `✓ Veu completa llesta (${m0}).`
-        : `✓ Reproduint (${m0}) mentre es prepara la resta en segon pla…`);
+        ? `✓ Veu completa llesta (${voiceLabel}).`
+        : `✓ Reproduint (${voiceLabel}) mentre es prepara la resta en segon pla…`);
     }
 
     if (startBgIdx < batches.length) {
@@ -487,9 +615,9 @@ export class Narrator {
       (async () => {
         try {
           for (let bi = startBgIdx; bi < batches.length; bi++) {
-            if (this._bgToken !== bgToken || !this._canUseGemini()) break;
-            await new Promise(res => setTimeout(res, 6000));
-            if (this._bgToken !== bgToken || !this._canUseGemini()) break;
+            if (this._bgToken !== bgToken || (!isLocal && !this._canUseGemini())) break;
+            if (!isLocal) await new Promise(res => setTimeout(res, 6000));
+            if (this._bgToken !== bgToken || (!isLocal && !this._canUseGemini())) break;
             const ok = await runBatch(bi);
             if (!ok) break;
           }
@@ -501,9 +629,9 @@ export class Narrator {
     return { ok: true, generated: startBgIdx, total: batches.length };
   }
 
-  /** Reprodueix un clip PCM (des de memòria cau, IndexedDB o API Gemini). */
-  async _speakGemini(spoken, lang, voiceName, token, { onprogress } = {}) {
-    const cacheKey = `${voiceName}|${lang}|${spoken}`;
+  /** Reprodueix un clip PCM (des de memòria cau, IndexedDB, servidor local o API Gemini). */
+  async _speakCachedPcm(spoken, lang, voiceKey, isLocal, token, { onprogress } = {}) {
+    const cacheKey = `${voiceKey}|${lang}|${spoken}`;
     let clip = this._cache.get(cacheKey);
     if (!clip) {
       const fromDb = await idbGetClip(cacheKey);
@@ -516,7 +644,9 @@ export class Narrator {
       const ctrl = new AbortController();
       this._abort = ctrl;
       try {
-        const res = await this._fetchGeminiAudio(spoken, lang, voiceName, ctrl.signal);
+        const res = isLocal
+          ? await this._fetchLocalAudio(spoken, voiceKey, ctrl.signal)
+          : await this._fetchGeminiAudio(spoken, lang, voiceKey, ctrl.signal);
         if (!res?.b64 || this.token !== token) return false;
         clip = { b64: res.b64, sampleRate: res.sampleRate };
         this._cache.set(cacheKey, clip);
@@ -594,10 +724,16 @@ export class Narrator {
     const token = this.token = Symbol();
     const spoken = speechText(text, lang);
 
-    // 1. Veu neuronal de Gemini per API (des de memòria cau pre-generada o petició individual)
+    // 1. Servidor TTS local del PC (Matxa-TTS v2 / StyleTTS2 Catalan — gratuït i sense límits)
     const preferred = this.bestVoice(lang);
+    if (preferred?.isLocal) {
+      const ok = await this._speakCachedPcm(spoken, lang, preferred.localId, true, token, { onprogress });
+      if (ok || this.token !== token) return ok;
+    }
+
+    // 2. Veu neuronal de Gemini per API (des de memòria cau pre-generada o petició individual)
     if (preferred?.isGemini && this._canUseGemini()) {
-      const ok = await this._speakGemini(spoken, lang, preferred.geminiId, token, { onprogress });
+      const ok = await this._speakCachedPcm(spoken, lang, preferred.geminiId, false, token, { onprogress });
       if (ok || this.token !== token) return ok;
     }
 
@@ -616,7 +752,7 @@ export class Narrator {
     if (this.token !== token) return false;
 
     let voice = null, fallback = false;
-    if (preferred && !preferred.isGemini) {
+    if (preferred && !preferred.isGemini && !preferred.isLocal) {
       voice = preferred;
     } else {
       const prevDisabled = this._geminiDisabledUntil;
