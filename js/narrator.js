@@ -560,8 +560,55 @@ export class Narrator {
       if (fromDb?.b64) continue; // ja és a disc (IndexedDB), no cal carregar-lo tot a RAM!
       if (!missing.includes(s)) missing.push(s);
     }
+
+    // Si falten clips i tenim sessió a Google Drive, comprova primer si ja hi ha un àudio desat a Cartògraf/Àudio
+    const driveBundleName = this.storyTitle ? `${this.storyTitle} (${isLocal ? rawVoiceId : voiceKey})` : '';
+    const saveBundleToDrive = async () => {
+      if (!driveBundleName || !window.cartografCloud?.connected?.() || !window.cartografCloud?.saveAudioBundle) return;
+      try {
+        const clips = {};
+        let count = 0;
+        for (const s of spokenList) {
+          const ck = `${voiceKey}|${lang}|${s}`;
+          const c = this._cache.get(ck) || await idbGetClip(ck);
+          if (c?.b64) { clips[s] = { b64: c.b64, sampleRate: c.sampleRate || 24000 }; count++; }
+        }
+        if (count > 0) {
+          const ok = await window.cartografCloud.saveAudioBundle(driveBundleName, {
+            title: this.storyTitle, voice: voiceKey, lang, updatedAt: Date.now(), clips,
+          });
+          if (ok) this.onstatus?.(`☁ Àudio desat a Google Drive (${count} clips) per reutilitzar-lo sense gastar crèdits!`);
+        }
+      } catch (e) { console.warn('saveBundleToDrive error:', e); }
+    };
+
+    if (missing.length && driveBundleName && window.cartografCloud?.connected?.() && window.cartografCloud?.loadAudioBundle) {
+      this.onstatus?.('☁ Comprovant si l\'àudio ja existeix a Google Drive…');
+      const found = await window.cartografCloud.loadAudioBundle(driveBundleName);
+      if (found?.data?.clips) {
+        let restored = 0;
+        for (let i = missing.length - 1; i >= 0; i--) {
+          const s = missing[i];
+          const c = found.data.clips[s];
+          if (c?.b64) {
+            const ck = `${voiceKey}|${lang}|${s}`;
+            const clip = { b64: c.b64, sampleRate: c.sampleRate || 24000 };
+            if (i < 3) this._cacheSet(ck, clip);
+            await idbPutClip(ck, clip);
+            missing.splice(i, 1);
+            restored++;
+          }
+        }
+        if (restored > 0) {
+          this.onstatus?.(missing.length === 0
+            ? `✓ Àudio recuperat de Google Drive (${restored} clips, 0 crèdits gastats)!`
+            : `☁ Recuperats ${restored} clips de Google Drive; generant només els ${missing.length} pendents…`);
+        }
+      }
+    }
+
     if (!missing.length) {
-      if (forceAll) this.onstatus?.(`✓ Tota la veu (${voiceLabel}) ja estava generada i desada a la memòria cau!`);
+      if (forceAll) this.onstatus?.(`✓ Tota la veu (${voiceLabel}) ja estava generada i desada!`);
       return { ok: true, generated: 0, total: 0, cached: true };
     }
 
@@ -620,8 +667,10 @@ export class Narrator {
       }
       if (done === batches.length) {
         this.onstatus?.(`✓ Tota la veu generada i desada (${done}/${batches.length}, ${voiceLabel}). Prem ▶ Reproduir!`);
+        saveBundleToDrive();
       } else if (done > 0) {
         this.onstatus?.(`⚠ Generats ${done} de ${batches.length} blocs (els fets ja estan desats).`);
+        saveBundleToDrive();
       }
       return { ok: done > 0, generated: done, total: batches.length, model: lastModel };
     }
@@ -652,6 +701,7 @@ export class Narrator {
             const ok = await runBatch(bi);
             if (!ok) break;
           }
+          if (this._bgToken === bgToken) saveBundleToDrive();
         } finally {
           if (this._bgToken === bgToken) this._bgRunning = false;
         }

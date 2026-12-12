@@ -22,7 +22,14 @@ export function initCloud(c) {
   window.addEventListener('cartograf:gemini-model', e => { if (cloud.connected() && e.detail) cloud.saveSettings({ geminiModel: e.detail }).catch(err => console.warn(err)); });
   window.addEventListener('cartograf:gemini-key', e => { if (cloud.connected() && e.detail) cloud.saveSettings({ geminiKey: e.detail }).catch(err => console.warn(err)); });
   if (cloud.connected()) syncSettings();
-  window.cartografCloud = { saveCurrent, autoSave, findSavedStory, pickFiles: o => cloud.pickFiles(o).finally(refreshBtn), openPanel: () => { panel.hidden = false; render(); } };
+  window.cartografCloud = {
+    saveCurrent, autoSave, findSavedStory,
+    connected: cloud.connected,
+    loadAudioBundle: cloud.loadAudioBundle,
+    saveAudioBundle: cloud.saveAudioBundle,
+    pickFiles: o => cloud.pickFiles(o).finally(refreshBtn),
+    openPanel: () => { panel.hidden = false; render(); },
+  };
   return { openFromDrive, autoSave, saveCurrent };
 }
 

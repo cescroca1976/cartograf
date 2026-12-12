@@ -58,6 +58,7 @@ async function boot() {
 export function loadStory(raw) {
   const story = normalizeStory(raw);
   director.stop();
+  narrator.storyTitle = story.title || '';
   player.load(story);
   director.load(story);
   document.body.classList.toggle('doc', director.active);

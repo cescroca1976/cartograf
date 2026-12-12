@@ -251,8 +251,9 @@ body.no-sprites .scene-sprite, body.no-sprites .mover { display: none; }
 .chapter { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); z-index: 22; pointer-events: none; text-align: center; max-width: min(780px, 60vw);
   background: rgba(8, 12, 20, .72); backdrop-filter: blur(8px); padding: 12px 24px; border-radius: 14px; border: 1px solid rgba(255, 215, 150, .25);
   font: 600 clamp(26px, 3.2vw, 46px)/1.12 var(--serif); color: #fff; text-shadow: 0 2px 24px rgba(0, 0, 0, .8); animation: chapterIn 4.5s ease forwards; }
-body.doc .chapter { left: 72%; top: 38%; max-width: min(560px, 46vw); }
+body.doc .chapter { left: auto; right: 24px; top: 120px; transform: none; max-width: min(480px, 42vw); text-align: right; animation: chapterInRight 4.5s ease forwards; }
 @keyframes chapterIn { 0% { opacity: 0; transform: translate(-50%, -40%); } 15%, 75% { opacity: 1; transform: translate(-50%, -50%); } 100% { opacity: 0; } }
+@keyframes chapterInRight { 0% { opacity: 0; transform: translateY(10px); } 15%, 78% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
 .subtitles { position: absolute; left: 50%; transform: translateX(-50%); bottom: 112px; width: min(760px, 60vw); text-align: center; z-index: 19; pointer-events: none;
   background: rgba(8, 12, 18, .84); border: 1px solid rgba(255, 215, 150, .24); backdrop-filter: blur(8px); padding: 9px 18px; border-radius: 10px; font: 500 15px/1.45 var(--sans); color: #fffaf0; }
 .subtitles:empty { display: none; }
