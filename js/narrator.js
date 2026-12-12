@@ -381,17 +381,23 @@ export class Narrator {
   }
 
   /**
-   * Pre-genera tot el text d'un documental en 1 sola sol·licitud API (o grans blocs de ~3.500 caràcters)
-   * en lloc d'1 sol·licitud per frase/paràgraf, i desa cada segment a memòria cau i IndexedDB.
+   * Pre-genera tot el text d'un documental en blocs i desa cada segment a memòria cau i IndexedDB.
+   * Si `forceAll = true` (botó manual «Genera veu API»), genera tots els blocs pendents en primer pla informant del progrés.
    */
-  async prepareTexts(rawTexts, lang = 'ca') {
-    if (!this.enabled || !this._canUseGemini() || !Array.isArray(rawTexts) || !rawTexts.length) return;
+  async prepareTexts(rawTexts, lang = 'ca', { forceAll = false } = {}) {
+    if (!Array.isArray(rawTexts) || !rawTexts.length) return { ok: false, generated: 0, total: 0 };
+    if (forceAll) {
+      this._geminiDisabledUntil = 0;
+      if (!this.voiceURI || !this.voiceURI.startsWith('gemini:')) {
+        this.setVoice('gemini:Orus');
+      }
+    }
+    if ((!this.enabled && !forceAll) || !this._canUseGemini()) return { ok: false, generated: 0, total: 0 };
     const preferred = this.bestVoice(lang);
-    if (!preferred?.isGemini) return;
+    if (!preferred?.isGemini) return { ok: false, generated: 0, total: 0 };
     const voiceName = preferred.geminiId;
 
     const spokenList = rawTexts.map(t => speechText(t, lang)).filter(Boolean);
-    // Comprova quines frases falten (no són a memòria ni a IndexedDB)
     const missing = [];
     for (const s of spokenList) {
       const ck = `${voiceName}|${lang}|${s}`;
@@ -403,14 +409,14 @@ export class Narrator {
       }
       if (!missing.includes(s)) missing.push(s);
     }
-    if (!missing.length) return;
+    if (!missing.length) {
+      if (forceAll) this.onstatus?.(`✓ Tota la veu API (${voiceName}) ja estava generada i desada a la memòria cau!`);
+      return { ok: true, generated: 0, total: 0, cached: true };
+    }
 
-    // Si la primera frase que toca llegir JA està a memòria cau (p. ex. en fer Pausa → Reproduir),
-    // no bloquegis MAI la reproducció: deixa que la resta es generi en segon pla!
     const firstAlreadyReady = this._cache.has(`${voiceName}|${lang}|${spokenList[0]}`);
-    if (firstAlreadyReady && this._bgRunning) return;
+    if (!forceAll && firstAlreadyReady && this._bgRunning) return { ok: true, generated: 0, total: 0 };
 
-    // Blocs equilibrats (~3.600 caràcters ≈ 2-3 min): precisió molt alta al tall de silencis i arrencada ràpida
     const MAX_CHARS = 3600;
     const batches = [];
     let cur = [], curLen = 0;
@@ -441,20 +447,40 @@ export class Narrator {
       return res.model;
     };
 
+    if (forceAll) {
+      // Mode manual: genera tots els blocs amb progrés visible i pausa breu entre crides
+      this._bgToken = Symbol();
+      this._bgRunning = false;
+      let done = 0, lastModel = '';
+      for (let bi = 0; bi < batches.length; bi++) {
+        this.onstatus?.(`🎙 Generant veu API (${voiceName}): bloc ${bi + 1} de ${batches.length}…`);
+        if (bi > 0) await new Promise(res => setTimeout(res, 4000));
+        const m = await runBatch(bi);
+        if (!m) break;
+        done++;
+        lastModel = m;
+      }
+      if (done === batches.length) {
+        this.onstatus?.(`✓ Tota la veu API generada i desada (${done}/${batches.length} blocs, ${lastModel}). Prem ▶ Reproduir!`);
+      } else if (done > 0) {
+        this.onstatus?.(`⚠ Generats ${done} de ${batches.length} blocs (els fets ja estan desats; la resta usarà veu local o pots reintentar després).`);
+      }
+      return { ok: done > 0, generated: done, total: batches.length, model: lastModel };
+    }
+
     let startBgIdx = 0;
     if (!firstAlreadyReady) {
       this.onstatus?.(batches.length === 1
         ? `Generant la veu completa (${voiceName})…`
         : `Preparant l'inici de l'àudio (${voiceName})…`);
       const m0 = await runBatch(0);
-      if (!m0) return;
+      if (!m0) return { ok: false, generated: 0, total: batches.length };
       startBgIdx = 1;
       this.onstatus?.(batches.length === 1
         ? `✓ Veu completa llesta (${m0}).`
         : `✓ Reproduint (${m0}) mentre es prepara la resta en segon pla…`);
     }
 
-    // Genera la resta de blocs en segon pla (un sol fil actiu, mai duplicat en fer Pausa/Reproduir)
     if (startBgIdx < batches.length) {
       const bgToken = this._bgToken = Symbol();
       this._bgRunning = true;
@@ -472,6 +498,7 @@ export class Narrator {
         }
       })();
     }
+    return { ok: true, generated: startBgIdx, total: batches.length };
   }
 
   /** Reprodueix un clip PCM (des de memòria cau, IndexedDB o API Gemini). */

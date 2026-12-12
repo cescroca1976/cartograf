@@ -50,6 +50,7 @@
   <div id="edit-tools" class="edit-tools glass" hidden>
     <button id="btn-edit-text" title="Atura el vídeo i obre tot el text, a l'última paraula llegida, per editar-lo">✎ Text</button>
     <button id="btn-edit-img" title="Canvia la imatge que hi ha ara al visor per una del teu ordinador">🖼 Imatge</button>
+    <button id="btn-gen-voice" title="Genera manualment tota la narració amb la veu neuronal de Gemini API i la desa a la memòria cau">🎙 Genera veu API</button>
     <span class="et-sep"></span>
     <span class="et-lbl" title="Moment d'entrada de l'escena actual">Escena</span>
     <button id="btn-scene-minus" class="et-sq" title="Avança l'escena actual: entra una frase abans">−</button>
@@ -172,6 +173,7 @@
     <label>Velocitat de la veu <span id="rate-val">1.0</span>
       <input type="range" id="rng-rate" min="0.7" max="1.4" step="0.05" value="1">
     </label>
+    <button id="btn-gen-voice-cfg" class="pill-btn glass" style="width:100%;margin-top:6px">🎙 Genera tota la veu per API (Gemini)</button>
     <div class="panel-section-title">Edicions</div>
     <button id="btn-edits-json" class="pill-btn glass" style="width:100%">Descarrega la història editada (.json)</button>
     <button id="btn-edits-drop" class="pill-btn glass" style="width:100%;margin-top:6px">Descarta totes les edicions</button>

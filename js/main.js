@@ -313,6 +313,42 @@ function wireControls() {
   narrator.onvoices = fillVoices;
   narrator.onstatus = msg => toast(msg);
 
+  // Botó manual «🎙 Genera veu API» (tant a la barra d'edició com a Opcions)
+  const triggerManualVoiceGen = async () => {
+    const story = player?.story;
+    if (!story) return toast('No hi ha cap història oberta.');
+    if (!localStorage.getItem('gemini-key')) {
+      return toast('Falta la clau de Gemini. Inicia sessió a ☁ Drive o enganxa-la a l\'editor.', 7000);
+    }
+    if (ctl()?.playing) ctl().pause();
+    const texts = [];
+    if (director?.active && director.sent?.length) {
+      for (let b = 0; b < director.sent.length; b++) {
+        for (let s = 0; s < (director.sent[b]?.length || 0); s++) {
+          texts.push(director.sent[b][s]);
+        }
+      }
+    } else if (story.events?.length) {
+      for (const ev of story.events) {
+        const t = ev.narration || [ev.title, ev.text].filter(Boolean).join('. ');
+        if (t) texts.push(t);
+      }
+    }
+    if (!texts.length) return toast('Aquesta història no té text per narrar.');
+    const b1 = $('#btn-gen-voice'), b2 = $('#btn-gen-voice-cfg');
+    if (b1) { b1.disabled = true; b1.textContent = '🎙 Generant…'; }
+    if (b2) { b2.disabled = true; b2.textContent = '🎙 Generant veu API…'; }
+    try {
+      await narrator.prepareTexts(texts, story.lang, { forceAll: true });
+      fillVoices();
+    } finally {
+      if (b1) { b1.disabled = false; b1.textContent = '🎙 Genera veu API'; }
+      if (b2) { b2.disabled = false; b2.textContent = '🎙 Genera tota la veu per API (Gemini)'; }
+    }
+  };
+  if ($('#btn-gen-voice')) $('#btn-gen-voice').onclick = triggerManualVoiceGen;
+  if ($('#btn-gen-voice-cfg')) $('#btn-gen-voice-cfg').onclick = triggerManualVoiceGen;
+
   // Editar o esborrar l'any que surt a la dreta en clicar-hi a sobre
   const yearEl = $('#year');
   if (yearEl) {
