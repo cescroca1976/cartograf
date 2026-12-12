@@ -335,19 +335,22 @@ function wireControls() {
       }
     }
     if (!texts.length) return toast('Aquesta història no té text per narrar.');
-    const b1 = $('#btn-gen-voice'), b2 = $('#btn-gen-voice-cfg');
+    const b1 = $('#btn-gen-voice'), b2 = $('#btn-gen-voice-cfg'), b3 = $('#btn-gen-voice-top');
     if (b1) { b1.disabled = true; b1.textContent = '🎙 Generant…'; }
     if (b2) { b2.disabled = true; b2.textContent = '🎙 Generant veu API…'; }
+    if (b3) { b3.disabled = true; b3.textContent = '🎙 Generant…'; }
     try {
       await narrator.prepareTexts(texts, story.lang, { forceAll: true });
       fillVoices();
     } finally {
       if (b1) { b1.disabled = false; b1.textContent = '🎙 Genera veu API'; }
       if (b2) { b2.disabled = false; b2.textContent = '🎙 Genera tota la veu per API (Gemini)'; }
+      if (b3) { b3.disabled = false; b3.textContent = '🎙 Genera veu API'; }
     }
   };
   if ($('#btn-gen-voice')) $('#btn-gen-voice').onclick = triggerManualVoiceGen;
   if ($('#btn-gen-voice-cfg')) $('#btn-gen-voice-cfg').onclick = triggerManualVoiceGen;
+  if ($('#btn-gen-voice-top')) $('#btn-gen-voice-top').onclick = triggerManualVoiceGen;
 
   // Editar o esborrar l'any que surt a la dreta en clicar-hi a sobre
   const yearEl = $('#year');
