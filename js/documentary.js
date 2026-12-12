@@ -71,41 +71,76 @@ export class DocDirector {
     this.showPosition(0, 0);
   }
 
-  /** Reparteix les escenes (esdeveniments) per les frases del text. */
+  /** Reparteix les escenes (esdeveniments) estrictament dins del seu paràgraf, ancorant-les a la frase exacta. */
   anchorEvents() {
     const story = this.story, blocks = story.doc.blocks;
-    // esdeveniments repartits dins del seu paràgraf (frase on comencen)
     this.evAt = new Map();
     const byBlock = new Map();
-    story.events.forEach((e, i) => { if (!byBlock.has(e.block)) byBlock.set(e.block, []); byBlock.get(e.block).push(i); });
-    const wanted = [], fixed = [];
+    const findSentenceInBlock = (b, ev) => {
+      const sents = this.sent[b] || [];
+      if (sents.length <= 1) return 0;
+      const normSents = sents.map(x => norm(x));
+      // 1) Coincidència exacta per "cue" (paraules literals del paràgraf)
+      if (ev.cue) {
+        const nc = norm(ev.cue);
+        const idx = normSents.findIndex(ns => ns.includes(nc));
+        if (idx >= 0) return idx;
+        const cWords = nc.split(/\s+/).filter(w => w.length >= 4);
+        if (cWords.length) {
+          let bestI = -1, bestScore = 0;
+          normSents.forEach((ns, i) => {
+            const sc = cWords.filter(w => ns.includes(w)).length;
+            if (sc > bestScore) { bestScore = sc; bestI = i; }
+          });
+          if (bestI >= 0) return bestI;
+        }
+      }
+      // 2) Coincidència per llocs o any mencionats a la frase
+      const terms = [
+        ...(ev.places || []).map(p => norm(p.name)).filter(w => w.length >= 3),
+        ...(Number.isFinite(ev.year) ? [String(Math.abs(Math.round(ev.year)))] : []),
+      ];
+      if (terms.length) {
+        let bestI = -1, bestScore = 0;
+        normSents.forEach((ns, i) => {
+          const sc = terms.filter(t => ns.includes(t)).length;
+          if (sc > bestScore) { bestScore = sc; bestI = i; }
+        });
+        if (bestI >= 0) return bestI;
+      }
+      return -1;
+    };
+
+    story.events.forEach((e, i) => {
+      if (e.block == null || !Number.isFinite(+e.block)) return;
+      const b = Math.max(0, Math.min(blocks.length - 1, Math.round(+e.block)));
+      e.block = b;
+      if (!byBlock.has(b)) byBlock.set(b, []);
+      byBlock.get(b).push(i);
+    });
+
     for (const [b, list] of byBlock) {
       const n = this.sent[b]?.length || 1;
+      let lastS = -1;
       list.forEach((ei, k) => {
         const ev = story.events[ei];
-        const se = ev.sentence != null ? Math.min(n - 1, ev.sentence) : Math.floor(k * n / list.length);
-        // escenes que l'usuari ha mogut a mà (botons − / +): es queden exactament on les ha posat
-        (ev.manual ? fixed : wanted).push([ei, b, se]);
+        let s;
+        if (ev.manual && ev.sentence != null) {
+          s = Math.max(0, Math.min(n - 1, ev.sentence));
+        } else if (ev.sentence != null) {
+          s = Math.max(0, Math.min(n - 1, ev.sentence));
+        } else {
+          const matched = findSentenceInBlock(b, ev);
+          if (matched >= 0) s = matched;
+          else s = list.length === 1 ? 0 : Math.floor(k * n / list.length);
+          // Mantén ordre creixent DINS del mateix paràgraf b — MAI salta a b + 1!
+          if (s <= lastS && lastS + 1 < n) s = lastS + 1;
+          lastS = Math.max(lastS, s);
+        }
+        const key = b + ':' + s;
+        if (!this.evAt.has(key)) this.evAt.set(key, []);
+        this.evAt.get(key).push(ei);
       });
-    }
-    // cada escena a la seva frase (així la veu pot dir-ne l'any): si està ocupada, passa a la següent
-    wanted.sort((x, y) => x[1] - y[1] || x[2] - y[2] || x[0] - y[0]);
-    let lastPos = -1;
-    for (let [ei, b, s] of wanted) {
-      let guard = 0;
-      while ((b * 1e4 + s <= lastPos) && guard++ < 12) {
-        s++;
-        if (s >= this.sent[b].length) { if (b + 1 >= blocks.length) { s--; break; } b++; s = 0; }
-      }
-      lastPos = Math.max(lastPos, b * 1e4 + s);
-      const key = b + ':' + s;
-      if (!this.evAt.has(key)) this.evAt.set(key, []);
-      this.evAt.get(key).push(ei);
-    }
-    for (const [ei, b, se] of fixed) {
-      const key = b + ':' + se;
-      if (!this.evAt.has(key)) this.evAt.set(key, []);
-      this.evAt.get(key).push(ei);
     }
   }
 
@@ -256,9 +291,33 @@ export class DocDirector {
         // 2) fletxes i canvis de fronteres just quan la veu arriba a les paraules del moviment
         const est = (this.narrator.enabled ? sentence.split(/\s+/).length / WPS * 1000 : readingTime(sentence) * 0.75) / (this.narrator.rate || 1);
         const cues = staged.map(({ ev, st }) => ({ st, f: cueFraction(sentence, ev, this.story.lang), fired: false }));
-        // personatges: apareixen al mapa just quan la veu en diu el nom
-        const yr = staged.length ? staged[staged.length - 1].ev.year : this.player.t;
-        for (const { person, f } of peopleIn(this.story, sentence, yr)) cues.push({ person, f, fired: false });
+        // personatges: els explícits d'aquest paràgraf (ev.who) + els que la veu anomena a la frase
+        const yr = staged.length ? staged[staged.length - 1].ev.year : (yearIn(sentence) ?? this.player.t);
+        if (!staged.length) {
+          const explicitYr = yearIn(sentence);
+          if (explicitYr != null && explicitYr !== this.player.t) {
+            this.player.t = explicitYr;
+            this.ui.onTime?.(explicitYr);
+          }
+        }
+        const mentioned = peopleIn(this.story, sentence, yr);
+        const addedIds = new Set();
+        for (const { person, f } of mentioned) {
+          addedIds.add(person.id);
+          cues.push({ person, f, fired: false });
+        }
+        // Si l'esdeveniment d'aquest paràgraf llista personatges a "who" que no s'han detectat per text, mostra'ls igualment
+        if (staged.length && this.story.people?.length) {
+          const byId = new Map(this.story.people.map(p => [p.id, p]));
+          for (const { ev } of staged) {
+            for (const pid of (ev.who || [])) {
+              if (!addedIds.has(pid) && byId.has(pid)) {
+                addedIds.add(pid);
+                cues.push({ person: byId.get(pid), f: 0.05, fired: false });
+              }
+            }
+          }
+        }
         // frase sense esdeveniment propi però que parla d'un lloc: escena automàtica en aquell lloc
         if (!staged.length && this.autoScenes !== false && blocks[b].k !== 'h') {
           let places = this.placesIn(sentence);

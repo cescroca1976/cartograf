@@ -125,14 +125,18 @@ ${blocks ? blocks.map((b, i) => `[${b.i ?? i}] ${b.text}`).join('\n') : text.tri
 """`;
 }
 
-const DOC_RULES = `DOCUMENTARY MODE (very important)
-- The whole document will be read aloud paragraph by paragraph (each paragraph is numbered [n] below) and the map must accompany the narration from the first paragraph to the last, like a documentary film edit.
-- Every event MUST have "block": the number n of the paragraph where the narration starts talking about it. List events in block order (narration order), NOT chronological order. Several events may share a block.
-- Cover the whole document: create a new event every time the narration moves to another place, period, person or episode, and at least ${EVENTS_PER_MIN} events per minute of narration (one every ~${Math.round(WORDS_PER_MIN / EVENTS_PER_MIN)} words): a long paragraph usually needs several events. Paragraphs of pure reasoning get an event that frames the place, realm or person they discuss.
-- Because the narrator reads the paragraph, "text" must be ONE short sentence and "narration" must be omitted.
-- "cue": copy EXACTLY (3-8 words, verbatim from the paragraph) the words where the narrator starts describing the movement or change of the event; arrows and border changes will appear at that exact moment of the voice. Put it only on events with arrows or territory.
-- If the text does not make clear the exact date, the precise location, or who a person is, look it up (use Google Search if available, otherwise your knowledge) and set "dateSource": "web" or "estimated".
-- Territory changes apply cumulatively in narration order, so when the narration jumps back in time, only add the borders that are relevant at that moment and never contradict later events.
+const DOC_RULES = `DOCUMENTARY MODE — STRICT PARAGRAPH-BY-PARAGRAPH SYNCHRONIZATION (CRITICAL)
+- The document below is split into numbered paragraphs [0], [1], [2], ... and will be read aloud verbatim from start to finish. The map, date, and characters on screen MUST match EXACTLY what is happening in EACH paragraph [n] as it is read.
+- ONE-TO-ONE PARAGRAPH COVERAGE: For EVERY narrative paragraph [n], you MUST create at least 1 event with "block": n (exact paragraph index [n], in ascending order of n, NEVER chronological order if the text jumps in time). Do NOT skip narrative paragraphs and do NOT merge different paragraphs into one block number.
+- For EACH paragraph [n], strictly identify from THAT paragraph's text:
+  1. "block": exact integer n of the paragraph.
+  2. "places" and "camera": the EXACT place(s) (cities, regions, battlefields, empires) where what happens in paragraph [n] takes place, with accurate [lon, lat]. If paragraph [n] moves to a new place, update "places" and "camera" immediately.
+  3. "year" and "date": the EXACT year/date of what happens in paragraph [n]. If paragraph [n] states a date or century, use it and set "dateSource": "text". If paragraph [n] is undated general commentary/reflection/introduction without a specific historical date, still set a plausible contextual "year" for the map background AND set "hideYear": true so no misleading date is shown on screen.
+  4. "who": array of person "id"s (from top-level "people") who actually intervene or are mentioned in paragraph [n] (e.g. ["attila", "aetius"]). Every person in "who" must exist in "people" with a "homes" entry covering that period/place.
+  5. "cue": copy EXACTLY 3-7 verbatim words from paragraph [n] where this scene, place, or movement begins (this anchors the map scene to the exact sentence inside paragraph [n]).
+- If a long paragraph covers 2+ distinct places, dates, or movements, emit 2+ events with the SAME "block": n and distinct verbatim "cue" phrases from that paragraph.
+- Because the narrator reads the paragraph verbatim, keep "text" to ONE short summary sentence (<= 18 words) and OMIT "narration".
+- Territory changes apply cumulatively in narration order: only add/remove borders actually described in paragraph [n], never contradicting later events.
 `;
 
 function partRules(part, known) {
