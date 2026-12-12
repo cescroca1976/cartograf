@@ -200,15 +200,9 @@ export class DocDirector {
     return cur == null || cur < 0 ? null : this.story.doc.images[cur];
   }
 
-  _shouldSpeakYear(ev, sentence, lastSpokenYear) {
-    if (!ev || ev.hideYear || ev.dateSource === 'estimated') return false;
-    const y = Math.round(ev.year);
-    if (!Number.isFinite(y)) return false;
-    // Si la pròpia frase ja diu l'any, no el repeteixis
-    if (sentence && sentence.includes(String(Math.abs(y)))) return false;
-    // Només diu la data si és el primer esdeveniment o hi ha un salt rellevant (>= 15 anys)
-    if (lastSpokenYear !== null && Math.abs(y - lastSpokenYear) < 15) return false;
-    return true;
+  _shouldSpeakYear() {
+    // Mai locuta l'any flotant de la dreta: només es llegeix el que surt escrit al text del documental.
+    return false;
   }
 
   async run() {
@@ -239,26 +233,21 @@ export class DocDirector {
     while (this.bi < blocks.length) {
       const b = this.bi;
       if (this.si === 0) this.ui.onDocBlock?.(this, b, 0);
-      if (blocks[b].k === 'h' && this.si === 0) this.ui.onChapter?.(blocks[b].text);
+      if (blocks[b].k === 'h' && this.si === 0) {
+        this.ui.onChapter?.(blocks[b].text);
+        if (b > 0) await wait(450); // pausa breu abans de començar un títol nou
+      }
       while (this.si < this.sent[b].length) {
         if (this.token !== token) return;
         const s = this.si, key = b + ':' + s;
-        // 1) escenes d'aquesta frase: la càmera vola cap al lloc; només diu l'any per veu si és una data rellevant (salt >= 15 anys i no repetida al text)
+        // 1) escenes d'aquesta frase: la càmera vola en paral·lel sense aturar la veu ni crear pauses en punt i seguit
         const staged = [];
         const sentText = this.sent[b][s];
         for (const ei of this.evAt.get(key) || []) {
           const ev = this.story.events[ei];
           const st = this.player.stageEvent(ei);
           this.lastEvent = ei;
-          if (this._shouldSpeakYear(ev, sentText, lastSpokenYear)) {
-            lastSpokenYear = Math.round(ev.year);
-            await Promise.all([this.say(yearPhrase(ev, this.story.lang), token), st.arrived]);
-          } else {
-            await st.arrived;
-          }
-          if (this.token !== token) return;
           staged.push({ ev, st });
-          await wait(120);
         }
         if (this.imgAt.has(key)) { const k = this.imgAt.get(key); this.ui.onDocImage?.(k < 0 ? null : this.story.doc.images[k]); }
         const sentence = this.sent[b][s];
@@ -307,7 +296,8 @@ export class DocDirector {
         this.si++;
       }
       this.si = 0; this.bi++;
-      await wait(blocks[b].k === 'h' ? 500 : 350);
+      // Pausa només després d'un títol (mai en punt i seguit ni entre paràgrafs normals)
+      if (blocks[b].k === 'h') await wait(450);
     }
     if (this.token !== token) return;
     this.playing = false;

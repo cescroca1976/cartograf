@@ -547,7 +547,7 @@ export class Narrator {
     } else if (!this.enabled && !forceAll) {
       return { ok: false, generated: 0, total: 0 };
     }
-    const voiceKey = isLocal ? ('v3:' + preferred.localId) : preferred.geminiId;
+    const voiceKey = isLocal ? ('v4:' + preferred.localId) : preferred.geminiId;
     const rawVoiceId = isLocal ? preferred.localId : preferred.geminiId;
     const voiceLabel = preferred.name;
 
@@ -662,7 +662,7 @@ export class Narrator {
 
   /** Reprodueix un clip PCM (des de memòria cau, IndexedDB, servidor local o API Gemini). */
   async _speakCachedPcm(spoken, lang, voiceKey, isLocal, token, { onprogress } = {}) {
-    const ckPrefix = isLocal ? ('v3:' + voiceKey) : voiceKey;
+    const ckPrefix = isLocal ? ('v4:' + voiceKey) : voiceKey;
     const cacheKey = `${ckPrefix}|${lang}|${spoken}`;
     let clip = this._cache.get(cacheKey);
     if (!clip) {
