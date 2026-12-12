@@ -172,6 +172,16 @@ async function idbPutClip(k, clip) {
     });
   } catch { /* res */ }
 }
+async function idbClearClips() {
+  try {
+    const db = await openAudioDb();
+    await new Promise(res => {
+      const tx = db.transaction(AUDIO_STORE, 'readwrite');
+      tx.objectStore(AUDIO_STORE).clear();
+      tx.oncomplete = tx.onerror = () => res();
+    });
+  } catch { /* res */ }
+}
 
 // ---------- gestió de models TTS i quota diària ----------
 const TTS_EXH_KEY = 'gemini-tts-exhausted';
@@ -815,6 +825,14 @@ export class Narrator {
     window.AndroidAudio?.resume?.();
     if (this._ctx && this._ctx.state === 'suspended') { this._ctx.resume().catch(() => {}); return; }
     this.synth?.resume();
+  }
+
+  async clearAudioCache() {
+    this.cancel();
+    this._bgToken = Symbol();
+    this._bgRunning = false;
+    this._cache.clear();
+    await idbClearClips();
   }
 
   cancel() {

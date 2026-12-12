@@ -369,6 +369,13 @@ function wireControls() {
   if ($('#btn-gen-voice')) $('#btn-gen-voice').onclick = triggerManualVoiceGen;
   if ($('#btn-gen-voice-cfg')) $('#btn-gen-voice-cfg').onclick = triggerManualVoiceGen;
   if ($('#btn-gen-voice-top')) $('#btn-gen-voice-top').onclick = triggerManualVoiceGen;
+  const clearVoiceCache = async () => {
+    if (ctl()?.playing) ctl().pause();
+    await narrator.clearAudioCache();
+    toast('✓ Memòria cau d\'àudio esborrada! La història i les imatges es mantenen intactes; prem ▶ Reproduir o 🎙 Genera veu per regenerar l\'àudio.', 7000);
+  };
+  if ($('#btn-clear-voice-top')) $('#btn-clear-voice-top').onclick = clearVoiceCache;
+  if ($('#btn-clear-voice-cfg')) $('#btn-clear-voice-cfg').onclick = clearVoiceCache;
   if ($('#btn-test-voice')) {
     $('#btn-test-voice').onclick = async () => {
       const btn = $('#btn-test-voice');
