@@ -528,7 +528,8 @@ export class Narrator {
     } else if (!this.enabled && !forceAll) {
       return { ok: false, generated: 0, total: 0 };
     }
-    const voiceKey = isLocal ? preferred.localId : preferred.geminiId;
+    const voiceKey = isLocal ? ('v2:' + preferred.localId) : preferred.geminiId;
+    const rawVoiceId = isLocal ? preferred.localId : preferred.geminiId;
     const voiceLabel = preferred.name;
 
     const spokenList = rawTexts.map(t => speechText(t, lang)).filter(Boolean);
@@ -563,7 +564,7 @@ export class Narrator {
     const runBatch = async (bi) => {
       const batch = batches[bi];
       if (isLocal) {
-        const res = await this._fetchLocalAudio(batch[0], voiceKey);
+        const res = await this._fetchLocalAudio(batch[0], rawVoiceId);
         if (!res?.b64) return false;
         const ck = `${voiceKey}|${lang}|${batch[0]}`;
         const clip = { b64: res.b64, sampleRate: res.sampleRate };
@@ -642,7 +643,8 @@ export class Narrator {
 
   /** Reprodueix un clip PCM (des de memòria cau, IndexedDB, servidor local o API Gemini). */
   async _speakCachedPcm(spoken, lang, voiceKey, isLocal, token, { onprogress } = {}) {
-    const cacheKey = `${voiceKey}|${lang}|${spoken}`;
+    const ckPrefix = isLocal ? ('v2:' + voiceKey) : voiceKey;
+    const cacheKey = `${ckPrefix}|${lang}|${spoken}`;
     let clip = this._cache.get(cacheKey);
     if (!clip) {
       const fromDb = await idbGetClip(cacheKey);
