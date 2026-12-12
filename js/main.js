@@ -746,7 +746,7 @@ function wireEdits() {
           <label class="te-mfield" title="Personatge(s) principals d'aquest paràgraf (separats per comes)"><span>👤</span><input data-f="who" placeholder="Personatges principals…" value="${escapeHtml(initWho)}"></label>
           <label class="te-mfield" title="Personatges secundaris mencionats (separats per comes)"><span>👥</span><input data-f="secondary" placeholder="Personatges secundaris…" value="${escapeHtml(initSecondary)}"></label>
           <label class="te-mfield" title="Any o període clau d'aquest paràgraf"><span>📅</span><input data-f="year" placeholder="Any / període…" value="${escapeHtml(initYear)}"></label>
-          <label class="te-mfield" title="Ciutats o països vinculats amb fletxes al mapa (separats per comes)"><span>➜</span><input data-f="conn" placeholder="Llocs vinculats (fletxes)…" value="${escapeHtml(initConn)}"></label>`;
+          <label class="te-mfield" title="Ciutats o països vinculats amb fletxes direccionals (ex: 'Roma', '<- Pèrsia', 'Pèrsia -> Roma')"><span>➜</span><input data-f="conn" placeholder="Fletxes: Roma, <- Pèrsia, A -> B…" value="${escapeHtml(initConn)}"></label>`;
         const orig = { region: initRegion, city: initCity, sprite: initSprite, who: initWho, secondary: initSecondary, year: initYear, conn: initConn };
         meta.dataset.orig = JSON.stringify(orig);
         meta.querySelectorAll('input, select').forEach(inp => {
@@ -822,21 +822,44 @@ function wireEdits() {
       const mainCoord = resolveCoord(vals.city, vals.region) || ev.places?.[0]?.coord || story.camera?.center || [2.17, 41.38];
       const mainLabel = vals.city || vals.region || ev.places?.[0]?.name || 'Lloc';
       const newPlaces = [{ name: mainLabel, coord: mainCoord }];
-      const connNames = vals.conn ? vals.conn.split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
-      ev.connected = connNames;
+      const connItems = vals.conn ? vals.conn.split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
+      ev.connected = connItems;
       const newArrows = [];
       const realmId = ev.arrows?.[0]?.realm || story.realms?.[0]?.id || 'main';
-      for (const cn of connNames) {
-        const cc = resolveCoord(cn);
-        if (cc) {
-          newPlaces.push({ name: cn, coord: cc });
-          newArrows.push({ kind: 'trade', realm: realmId, label: `${mainLabel} ↔ ${cn}`, path: [mainCoord, cc] });
+      const arrowKind = ev.sprite === 'naval' ? 'fleet' : ev.sprite === 'migration' ? 'migration' : (ev.sprite === 'battle' || ev.sprite === 'conquest' || ev.sprite === 'siege') ? 'army' : 'trade';
+      for (const raw of connItems) {
+        let fromName = mainLabel, toName = raw, fromCoord = mainCoord, toCoord = null;
+        const explicitDir = raw.match(/^(.+?)\s*(?:->|→)\s*(.+)$/);
+        const incoming = raw.match(/^(?:<-|←)\s*(.+)$/);
+        const outgoing = raw.match(/^(?:->|→)\s*(.+)$/);
+        if (explicitDir) {
+          fromName = explicitDir[1].trim();
+          toName = explicitDir[2].trim();
+          fromCoord = resolveCoord(fromName) || mainCoord;
+          toCoord = resolveCoord(toName);
+        } else if (incoming) {
+          fromName = incoming[1].trim();
+          toName = mainLabel;
+          fromCoord = resolveCoord(fromName);
+          toCoord = mainCoord;
+        } else {
+          toName = outgoing ? outgoing[1].trim() : raw;
+          toCoord = resolveCoord(toName);
+        }
+        if (fromCoord && toCoord) {
+          if (fromName !== mainLabel && !newPlaces.some(p => p.name.toLowerCase() === fromName.toLowerCase())) newPlaces.push({ name: fromName, coord: fromCoord });
+          if (toName !== mainLabel && !newPlaces.some(p => p.name.toLowerCase() === toName.toLowerCase())) newPlaces.push({ name: toName, coord: toCoord });
+          newArrows.push({ kind: arrowKind, realm: realmId, label: `${fromName} → ${toName}`, path: [fromCoord, toCoord] });
         }
       }
       ev.places = newPlaces;
       if (newArrows.length) ev.arrows = newArrows;
-      else if (connNames.length === 0 && ev.arrows?.every(a => /↔/.test(a.label || ''))) ev.arrows = [];
+      else if (connItems.length === 0) ev.arrows = [];
       ev.camera = { center: mainCoord, zoom: newPlaces.length > 1 ? 4.5 : 6 };
+      if (vals.who || vals.city) {
+        const kw = (vals.who ? vals.who.split(/[,;]+/)[0].trim() : '') || vals.city;
+        if (kw) ev.keyword = { q: kw, type: vals.who ? 'personatge' : 'lloc' };
+      }
 
       // 2) Data / període
       if (!vals.year) {
