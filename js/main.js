@@ -7,7 +7,8 @@ import { HistoryMap } from './map.js';
 import { Overlay } from './overlay.js';
 import { Narrator } from './narrator.js';
 import { Player } from './player.js';
-import { normalizeStory, formatYear, withEra, ARROW_KINDS } from './story.js';
+import { normalizeStory, formatYear, withEra, ARROW_KINDS, peopleIn } from './story.js';
+import { localLookup } from './analyzer/gazetteer.js';
 import { spriteFor } from './sprites.js';
 import { DocDirector, fmtClock } from './documentary.js';
 import { initCloud } from './cloudui.js';
@@ -663,21 +664,103 @@ function downloadJSON(story) {
 }
 
 function wireEdits() {
-  // 1) TEXT: s'atura el vídeo i s'obre tot el text, a l'última paraula llegida
+  // 1) TEXT + MENÚ LATERAL PER PARÀGRAF (Regió, Ciutat/lloc, Personatges, Any/període, Connectat amb -> fletxes al mapa)
   $('#btn-edit-text').onclick = () => {
     if (!director.active) return;
     const [b0, s0, c0] = director.spokenPosition();
     director.pause();
-    const blocks = player.story.doc.blocks;
+    const story = player.story, blocks = story.doc.blocks;
+    const byPersonId = new Map((story.people || []).map(p => [p.id, p.name || p.id]));
+    const evsByBlock = new Map();
+    (story.events || []).forEach(ev => {
+      if (ev.block == null) return;
+      const kb = Math.round(+ev.block);
+      if (!evsByBlock.has(kb)) evsByBlock.set(kb, []);
+      evsByBlock.get(kb).push(ev);
+    });
     const body = document.querySelector('#text-ed .te-body');
     body.innerHTML = '';
     const fit = ta => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
     blocks.forEach((bl, b) => {
+      const row = document.createElement('div');
+      row.className = 'te-row' + (bl.k === 'h' ? ' h' : '');
+      row.dataset.b = b;
       const ta = document.createElement('textarea');
       ta.value = bl.text; ta.dataset.b = b; ta.spellcheck = true;
       if (bl.k === 'h') ta.classList.add('h');
       ta.oninput = () => { fit(ta); ta.classList.toggle('changed', ta.value !== bl.text); };
-      body.appendChild(ta);
+      row.appendChild(ta);
+
+      if (bl.k !== 'h') {
+        const bEvs = evsByBlock.get(b) || [];
+        const ev0 = bEvs[0] || null;
+        const p0Name = ev0?.places?.[0]?.name || '';
+        const [cityPart, regPart] = p0Name.includes(',') ? p0Name.split(',').map(x => x.trim()) : [p0Name, ''];
+        const detectedPlaces = !p0Name ? (director.placesIn?.(bl.text) || []) : [];
+        const initRegion = ev0?.region || regPart || '';
+        const initCity = cityPart || detectedPlaces[0]?.name || '';
+        const whoNames = [...new Set([
+          ...bEvs.flatMap(e => (e.who || []).map(id => byPersonId.get(id) || id)),
+          ...peopleIn(story, bl.text, ev0?.year ?? story.start).map(x => x.person.name),
+        ])].filter(Boolean);
+        const initWho = whoNames.join(', ');
+        const initYear = ev0
+          ? (ev0.hideYear ? '' : (ev0.displayYear || ev0.date || (Number.isFinite(ev0.year) ? formatYear(ev0.year, story.lang) : '')))
+          : '';
+        const connSet = new Set([
+          ...(ev0?.connected || []),
+          ...bEvs.flatMap(e => (e.places || []).slice(1).map(p => p.name)),
+          ...detectedPlaces.slice(1).map(p => p.name),
+        ]);
+        connSet.delete(initCity);
+        const initConn = [...connSet].filter(Boolean).join(', ');
+        const initSecondary = (ev0?.secondary || []).map(id => byPersonId.get(id) || id).filter(Boolean).join(', ');
+        const initSprite = ev0?.sprite || '';
+        const SPRITE_OPTS = [
+          ['', 'Tipus d\'esdeveniment…'],
+          ['battle', '⚔ Batalla'],
+          ['siege', '🏰 Setge'],
+          ['conquest', '🚩 Conquesta'],
+          ['naval', '⛵ Naval / Flota'],
+          ['crown', '👑 Rei / Coronació / Successió'],
+          ['death', '✝ Mort'],
+          ['marriage', '💍 Casament / Naixement'],
+          ['foundation', '🏛 Fundació'],
+          ['treaty', '📜 Tractat / Pacte'],
+          ['religion', '⛪ Religió / Concili'],
+          ['migration', '🚶 Migració / Exili'],
+          ['trade', '⚖ Comerç / Ruta'],
+          ['culture', '📖 Cultura / Obra'],
+          ['embassy', '✉ Ambaixada / Diplomàcia'],
+          ['revolt', '🔥 Revolta'],
+          ['monument', '🗿 Monument / Temple'],
+        ];
+
+        const meta = document.createElement('div');
+        meta.className = 'te-meta';
+        meta.dataset.b = b;
+        meta.innerHTML = `
+          <label class="te-mfield" title="Regió o país principal d'aquest paràgraf"><span>🌍</span><input data-f="region" placeholder="Regió / país…" value="${escapeHtml(initRegion)}"></label>
+          <label class="te-mfield" title="Ciutat o paratge exacte on passa l'esdeveniment"><span>📍</span><input data-f="city" placeholder="Ciutat / paratge principal…" value="${escapeHtml(initCity)}"></label>
+          <label class="te-mfield" title="Tipus d'esdeveniment (figura animada al mapa)"><span>⚔</span><select data-f="sprite">${SPRITE_OPTS.map(([v, l]) => `<option value="${v}" ${v === initSprite ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+          <label class="te-mfield" title="Personatge(s) principals d'aquest paràgraf (separats per comes)"><span>👤</span><input data-f="who" placeholder="Personatges principals…" value="${escapeHtml(initWho)}"></label>
+          <label class="te-mfield" title="Personatges secundaris mencionats (separats per comes)"><span>👥</span><input data-f="secondary" placeholder="Personatges secundaris…" value="${escapeHtml(initSecondary)}"></label>
+          <label class="te-mfield" title="Any o període clau d'aquest paràgraf"><span>📅</span><input data-f="year" placeholder="Any / període…" value="${escapeHtml(initYear)}"></label>
+          <label class="te-mfield" title="Ciutats o països vinculats amb fletxes al mapa (separats per comes)"><span>➜</span><input data-f="conn" placeholder="Llocs vinculats (fletxes)…" value="${escapeHtml(initConn)}"></label>`;
+        const orig = { region: initRegion, city: initCity, sprite: initSprite, who: initWho, secondary: initSecondary, year: initYear, conn: initConn };
+        meta.dataset.orig = JSON.stringify(orig);
+        meta.querySelectorAll('input, select').forEach(inp => {
+          const check = () => {
+            const cur = Object.fromEntries([...meta.querySelectorAll('input, select')].map(i => [i.dataset.f, i.value.trim()]));
+            const dirty = Object.keys(orig).some(k => cur[k] !== orig[k]);
+            meta.classList.toggle('changed', dirty);
+          };
+          inp.oninput = check;
+          inp.onchange = check;
+        });
+        row.appendChild(meta);
+      }
+      body.appendChild(row);
     });
     $('#text-ed').hidden = false;
     body.querySelectorAll('textarea').forEach(fit);
@@ -699,20 +782,104 @@ function wireEdits() {
   $('#te-close').onclick = () => { $('#text-ed').hidden = true; };
   $('#te-save').onclick = () => {
     const story = player.story, blocks = story.doc.blocks;
-    let changed = 0;
+    let textChanged = 0, metaChanged = 0;
     document.querySelectorAll('#text-ed textarea').forEach(ta => {
       const b = +ta.dataset.b, v = ta.value.trim();
-      if (v && v !== blocks[b].text) { blocks[b].text = v; changed++; }
+      if (v && v !== blocks[b].text) { blocks[b].text = v; textChanged++; }
     });
+
+    // Helper per resoldre coordenades d'una ciutat/regió (primer a la història, després al nomenclàtor local)
+    const knownCoords = new Map();
+    for (const e of story.events || []) for (const p of e.places || []) if (p?.name && Array.isArray(p.coord)) knownCoords.set(p.name.toLowerCase(), p.coord);
+    const resolveCoord = (name, fallbackName = '') => {
+      const n = (name || '').trim();
+      if (!n) return null;
+      const hit = knownCoords.get(n.toLowerCase()) || localLookup(n)?.coord || (fallbackName ? (knownCoords.get(fallbackName.toLowerCase()) || localLookup(fallbackName)?.coord) : null);
+      return hit ? [...hit] : null;
+    };
+    const parseYearNum = str => {
+      const s = (str || '').trim();
+      if (!s) return null;
+      const m = s.match(/(-?\d{1,4})/);
+      if (!m) return null;
+      let y = Number(m[1]);
+      if (/a\.?\s*c|abans|bc/i.test(s) && y > 0) y = -y;
+      return y;
+    };
+
+    document.querySelectorAll('#text-ed .te-meta.changed').forEach(meta => {
+      const b = +meta.dataset.b;
+      const vals = Object.fromEntries([...meta.querySelectorAll('input, select')].map(i => [i.dataset.f, i.value.trim()]));
+      let ev = (story.events || []).find(e => e.block === b);
+      if (!ev) {
+        ev = { block: b, year: story.start ?? 0, date: vals.year || '', title: vals.city || vals.region || blocks[b].text.slice(0, 48), text: blocks[b].text.slice(0, 120), places: [], arrows: [], territory: [], who: [] };
+        story.events.push(ev);
+      }
+      ev.region = vals.region;
+      if (vals.sprite) ev.sprite = vals.sprite;
+      ev.secondary = vals.secondary ? vals.secondary.split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
+      // 1) Lloc principal + llocs connectats + fletxes al mapa
+      const mainCoord = resolveCoord(vals.city, vals.region) || ev.places?.[0]?.coord || story.camera?.center || [2.17, 41.38];
+      const mainLabel = vals.city || vals.region || ev.places?.[0]?.name || 'Lloc';
+      const newPlaces = [{ name: mainLabel, coord: mainCoord }];
+      const connNames = vals.conn ? vals.conn.split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
+      ev.connected = connNames;
+      const newArrows = [];
+      const realmId = ev.arrows?.[0]?.realm || story.realms?.[0]?.id || 'main';
+      for (const cn of connNames) {
+        const cc = resolveCoord(cn);
+        if (cc) {
+          newPlaces.push({ name: cn, coord: cc });
+          newArrows.push({ kind: 'trade', realm: realmId, label: `${mainLabel} ↔ ${cn}`, path: [mainCoord, cc] });
+        }
+      }
+      ev.places = newPlaces;
+      if (newArrows.length) ev.arrows = newArrows;
+      else if (connNames.length === 0 && ev.arrows?.every(a => /↔/.test(a.label || ''))) ev.arrows = [];
+      ev.camera = { center: mainCoord, zoom: newPlaces.length > 1 ? 4.5 : 6 };
+
+      // 2) Data / període
+      if (!vals.year) {
+        ev.hideYear = true;
+        delete ev.displayYear;
+      } else {
+        ev.hideYear = false;
+        const yn = parseYearNum(vals.year);
+        if (yn != null) ev.year = yn;
+        ev.date = vals.year;
+        ev.displayYear = vals.year;
+      }
+
+      // 3) Personatges principals del paràgraf
+      const pNames = vals.who ? vals.who.split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
+      story.people ||= [];
+      ev.who = pNames.map(pn => {
+        const low = pn.toLowerCase();
+        let found = story.people.find(p => (p.name || '').toLowerCase() === low || (p.id || '').toLowerCase() === low || (p.aliases || []).some(a => a.toLowerCase() === low));
+        if (!found) {
+          const id = low.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || ('p' + story.people.length);
+          found = { id, name: pn, aliases: [], role: '', homes: [{ from: (ev.year ?? 0) - 50, to: (ev.year ?? 0) + 50, place: mainLabel, coord: mainCoord }] };
+          story.people.push(found);
+        } else {
+          found.homes ||= [];
+          found.homes.push({ from: (ev.year ?? 0) - 10, to: (ev.year ?? 0) + 10, place: mainLabel, coord: mainCoord });
+        }
+        return found.id;
+      });
+      metaChanged++;
+    });
+
     $('#text-ed').hidden = true;
-    if (!changed) return toast('No hi ha cap canvi.');
+    if (!textChanged && !metaChanged) return toast('No hi ha cap canvi.');
+    story.events.sort((a, b) => (a.block ?? 1e9) - (b.block ?? 1e9));
     const [b, s] = [director.bi, director.si];
     director.load(story);
     buildEras(story);
     director.seekBlock(Math.min(b, blocks.length - 1), Math.min(s, (director.sent[b]?.length || 1) - 1));
-    for (let k = 0; k < changed; k++) countEdit(story, 'text');
+    for (let k = 0; k < textChanged; k++) countEdit(story, 'text');
+    for (let k = 0; k < metaChanged; k++) countEdit(story, 'scene');
     persistEdits();
-    toast(`✓ Text desat (${changed} ${changed === 1 ? 'paràgraf' : 'paràgrafs'}). Prem ▶ per continuar.`);
+    toast(`✓ Desat (${textChanged ? textChanged + ' text · ' : ''}${metaChanged ? metaChanged + ' paràgrafs actualitzats al mapa' : ''}). Prem ▶ per continuar.`, 6000);
   };
 
   // 2) IMATGE: la que hi ha ara al visor es canvia per una d'internet (10 opcions) o de l'ordinador
