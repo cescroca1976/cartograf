@@ -681,6 +681,38 @@ function wireEdits() {
     const body = document.querySelector('#text-ed .te-body');
     body.innerHTML = '';
     const fit = ta => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
+    const foldTxt = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’`]/g, "'");
+    const personNamesFold = new Set((story.people || []).flatMap(p => [p.name, ...(p.aliases || [])]).filter(Boolean).map(foldTxt));
+    const appearsInText = (rawName, foldedPara) => {
+      const clean = String(rawName || '').replace(/^(?:<-|←|->|→)\s*/, '').split(',')[0].trim();
+      const nf = foldTxt(clean);
+      if (nf.length < 2) return false;
+      const re = new RegExp(`(?<![a-z0-9])${nf.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`);
+      return re.test(foldedPara);
+    };
+    const extractTextPlaces = (paraText) => {
+      const found = [], seen = new Set();
+      // Cerca noms propis (incloent formes amb apòstrof com l'Índia, d'Ur, Àsia Central...)
+      const re = /(?:^|[\s«"(—–,;:]|[ldLD]['’])(\p{Lu}[\p{Ll}·'-]+(?:\s+(?:de|del|d'|la|les|el|els)?\s*\p{Lu}[\p{Ll}·'-]+){0,2})/gu;
+      for (const m of paraText.matchAll(re)) {
+        const cand = m[1].trim();
+        const cf = foldTxt(cand);
+        if (cf.length < 2 || seen.has(cf) || personNamesFold.has(cf)) continue;
+        if (localLookup(cand)?.coord) {
+          seen.add(cf);
+          found.push(cand);
+        } else if (cand.includes(' ')) {
+          // Prova també la primera paraula sola si el sintagma compost no és al nomenclàtor
+          const w0 = cand.split(/\s+/)[0];
+          const w0f = foldTxt(w0);
+          if (w0f.length >= 2 && !seen.has(w0f) && !personNamesFold.has(w0f) && localLookup(w0)?.coord) {
+            seen.add(w0f);
+            found.push(w0);
+          }
+        }
+      }
+      return found;
+    };
     blocks.forEach((bl, b) => {
       const row = document.createElement('div');
       row.className = 'te-row' + (bl.k === 'h' ? ' h' : '');
@@ -694,11 +726,15 @@ function wireEdits() {
       if (bl.k !== 'h') {
         const bEvs = evsByBlock.get(b) || [];
         const ev0 = bEvs[0] || null;
+        const foldedPara = foldTxt(bl.text);
+        const textPlaces = extractTextPlaces(bl.text);
         const p0Name = ev0?.places?.[0]?.name || '';
         const [cityPart, regPart] = p0Name.includes(',') ? p0Name.split(',').map(x => x.trim()) : [p0Name, ''];
-        const detectedPlaces = !p0Name ? (director.placesIn?.(bl.text) || []) : [];
         const initRegion = ev0?.region || regPart || '';
-        const initCity = cityPart || detectedPlaces[0]?.name || '';
+        // Si la ciutat de Gemini no apareix al text però el text sí que cita llocs reals, prioritza el del text
+        const initCity = (cityPart && appearsInText(cityPart, foldedPara))
+          ? cityPart
+          : (textPlaces[0] || cityPart || '');
         const whoNames = [...new Set([
           ...bEvs.flatMap(e => (e.who || []).map(id => byPersonId.get(id) || id)),
           ...peopleIn(story, bl.text, ev0?.year ?? story.start).map(x => x.person.name),
@@ -707,13 +743,22 @@ function wireEdits() {
         const initYear = ev0
           ? (ev0.hideYear ? '' : (ev0.displayYear || ev0.date || (Number.isFinite(ev0.year) ? formatYear(ev0.year, story.lang) : '')))
           : '';
-        const connSet = new Set([
-          ...(ev0?.connected || []),
-          ...bEvs.flatMap(e => (e.places || []).slice(1).map(p => p.name)),
-          ...detectedPlaces.slice(1).map(p => p.name),
-        ]);
-        connSet.delete(initCity);
-        const initConn = [...connSet].filter(Boolean).join(', ');
+        // Fidelitat estricta al text: NOMÉS llocs que surten al paràgraf + TOTS els llocs/països detectats al paràgraf
+        const connList = [], connSeen = new Set([foldTxt(initCity), foldTxt(initRegion)].filter(Boolean));
+        const addConn = (raw) => {
+          const clean = String(raw || '').trim();
+          if (!clean) return;
+          const bare = clean.replace(/^(?:<-|←|->|→)\s*/, '').split(',')[0].trim();
+          const bf = foldTxt(bare);
+          if (!bf || connSeen.has(bf)) return;
+          if (!appearsInText(bare, foldedPara)) return;
+          connSeen.add(bf);
+          connList.push(clean);
+        };
+        for (const c of (ev0?.connected || [])) addConn(c);
+        for (const e of bEvs) for (const p of (e.places || []).slice(1)) addConn(p.name);
+        for (const tp of textPlaces) addConn(tp);
+        const initConn = connList.join(', ');
         const initSecondary = (ev0?.secondary || []).map(id => byPersonId.get(id) || id).filter(Boolean).join(', ');
         const initSprite = ev0?.sprite || '';
         const SPRITE_OPTS = [
