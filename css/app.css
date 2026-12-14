@@ -396,6 +396,9 @@ body.doc #settings { left: auto; right: 16px; top: 112px; }
 .te-mfield { display: flex; align-items: center; gap: 5px; }
 .te-mfield span { width: 18px; text-align: center; flex-shrink: 0; opacity: .88; font-size: 12px; }
 .te-mfield input, .te-mfield select { flex: 1; min-width: 0; background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .1); border-radius: 5px; padding: 3px 6px; color: #f3ebd8; font: 11.5px/1.3 var(--sans); }
+.te-mfield textarea { flex: 1; min-width: 0; width: auto; display: block; resize: none; overflow: hidden; background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .1); border-radius: 5px; padding: 3px 6px; color: #f3ebd8; font: 11.5px/1.35 var(--sans); }
+.te-mfield textarea:focus { outline: none; border-color: var(--gold); background: rgba(255, 255, 255, .1); }
+.te-mfield textarea::placeholder { color: rgba(233, 223, 198, .38); }
 .te-mfield select option { background: #142338; color: #f3ebd8; }
 .te-mfield input:focus, .te-mfield select:focus { outline: none; border-color: var(--gold); background: rgba(255, 255, 255, .1); }
 .te-mfield input::placeholder { color: rgba(233, 223, 198, .38); }

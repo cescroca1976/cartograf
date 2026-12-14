@@ -7,8 +7,10 @@ import { HistoryMap } from './map.js';
 import { Overlay } from './overlay.js';
 import { Narrator } from './narrator.js';
 import { Player } from './player.js';
-import { normalizeStory, formatYear, withEra, ARROW_KINDS, peopleIn } from './story.js';
+import { normalizeStory, formatYear, withEra, ARROW_KINDS } from './story.js';
 import { localLookup } from './analyzer/gazetteer.js';
+import { fitxaFor, applyFitxes, imageFitsFitxa } from './fitxa.js';
+import { enrichStoryImages } from './analyzer/images.js';
 import { spriteFor } from './sprites.js';
 import { DocDirector, fmtClock } from './documentary.js';
 import { initCloud } from './cloudui.js';
@@ -58,6 +60,7 @@ async function boot() {
 
 export function loadStory(raw) {
   const story = normalizeStory(raw);
+  bindFitxes(story);
   director.stop();
   narrator.storyTitle = story.title || '';
   player.load(story);
@@ -75,6 +78,15 @@ export function loadStory(raw) {
   viewer.clear();
   buildEras(story);
   return story;
+}
+
+/** La fitxa de cada paràgraf mana sobre el que surt al mapa (llocs, personatges, fletxes, imatges). */
+function bindFitxes(story) {
+  if (!story.doc?.blocks?.length) return;
+  try {
+    const idx = applyFitxes(story);
+    Object.defineProperty(story, '_fitxa', { value: idx, writable: true, configurable: true, enumerable: false });
+  } catch (e) { console.warn('Fitxes', e); }
 }
 
 // ---------- callbacks del reproductor ----------
@@ -142,8 +154,27 @@ ui.onEvent = (ev, i) => {
   $('#card-places').textContent = ev.places.map(p => p.name).join(' · ');
   // imatges de l'esdeveniment: totes al visor, una rere l'altra
   viewer.drop('ev');
-  (ev.images || []).slice(0, 4).forEach((im, idx) => im?.src && viewer.show({ ...im, kind: 'ev', ref: { ei: i, idx } }));
+  // només les imatges que corresponen als personatges i llocs de la fitxa del paràgraf
+  const fits = (ev.images || []).map((im, idx) => ({ im, idx })).filter(x => x.im?.src && imageFitsFitxa(x.im, ev));
+  fits.slice(0, 4).forEach(({ im, idx }) => viewer.show({ ...im, kind: 'ev', ref: { ei: i, idx } }));
+  if (!fits.length && ev.fitxa && ev.visuals?.length) fitxaImages(ev, i);
 };
+
+// cerca (gratuïta, Wikimedia) d'imatges centrades en la fitxa per a una escena que no en té cap d'adequada
+const fitxaImgTried = new WeakSet();
+async function fitxaImages(ev, i) {
+  if (fitxaImgTried.has(ev)) return;
+  fitxaImgTried.add(ev);
+  try {
+    const keep = (ev.images || []).filter(im => imageFitsFitxa(im, ev));
+    const mini = { lang: player.story.lang, events: [{ ...ev, images: [] }], doc: { images: [] } };
+    await enrichStoryImages(mini, { perEvent: 2 });
+    const got = mini.events[0].images || [];
+    if (!got.length) return;
+    ev.images = [...got, ...keep];
+    if (player.story.events[i] === ev && currentActiveEvent() === ev) got.forEach((im, idx) => viewer.show({ ...im, kind: 'ev', ref: { ei: i, idx } }));
+  } catch (e) { console.warn(e); }
+}
 
 ui.onEventDone = () => {};
 
@@ -670,49 +701,9 @@ function wireEdits() {
     const [b0, s0, c0] = director.spokenPosition();
     director.pause();
     const story = player.story, blocks = story.doc.blocks;
-    const byPersonId = new Map((story.people || []).map(p => [p.id, p.name || p.id]));
-    const evsByBlock = new Map();
-    (story.events || []).forEach(ev => {
-      if (ev.block == null) return;
-      const kb = Math.round(+ev.block);
-      if (!evsByBlock.has(kb)) evsByBlock.set(kb, []);
-      evsByBlock.get(kb).push(ev);
-    });
     const body = document.querySelector('#text-ed .te-body');
     body.innerHTML = '';
     const fit = ta => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
-    const foldTxt = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’`]/g, "'");
-    const personNamesFold = new Set((story.people || []).flatMap(p => [p.name, ...(p.aliases || [])]).filter(Boolean).map(foldTxt));
-    const appearsInText = (rawName, foldedPara) => {
-      const clean = String(rawName || '').replace(/^(?:<-|←|->|→)\s*/, '').split(',')[0].trim();
-      const nf = foldTxt(clean);
-      if (nf.length < 2) return false;
-      const re = new RegExp(`(?<![a-z0-9])${nf.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`);
-      return re.test(foldedPara);
-    };
-    const extractTextPlaces = (paraText) => {
-      const found = [], seen = new Set();
-      // Cerca noms propis (incloent formes amb apòstrof com l'Índia, d'Ur, Àsia Central...)
-      const re = /(?:^|[\s«"(—–,;:]|[ldLD]['’])(\p{Lu}[\p{Ll}·'-]+(?:\s+(?:de|del|d'|la|les|el|els)?\s*\p{Lu}[\p{Ll}·'-]+){0,2})/gu;
-      for (const m of paraText.matchAll(re)) {
-        const cand = m[1].trim();
-        const cf = foldTxt(cand);
-        if (cf.length < 2 || seen.has(cf) || personNamesFold.has(cf)) continue;
-        if (localLookup(cand)?.coord) {
-          seen.add(cf);
-          found.push(cand);
-        } else if (cand.includes(' ')) {
-          // Prova també la primera paraula sola si el sintagma compost no és al nomenclàtor
-          const w0 = cand.split(/\s+/)[0];
-          const w0f = foldTxt(w0);
-          if (w0f.length >= 2 && !seen.has(w0f) && !personNamesFold.has(w0f) && localLookup(w0)?.coord) {
-            seen.add(w0f);
-            found.push(w0);
-          }
-        }
-      }
-      return found;
-    };
     blocks.forEach((bl, b) => {
       const row = document.createElement('div');
       row.className = 'te-row' + (bl.k === 'h' ? ' h' : '');
@@ -724,43 +715,10 @@ function wireEdits() {
       row.appendChild(ta);
 
       if (bl.k !== 'h') {
-        const bEvs = evsByBlock.get(b) || [];
-        const ev0 = bEvs[0] || null;
-        const foldedPara = foldTxt(bl.text);
-        const textPlaces = extractTextPlaces(bl.text);
-        const p0Name = ev0?.places?.[0]?.name || '';
-        const [cityPart, regPart] = p0Name.includes(',') ? p0Name.split(',').map(x => x.trim()) : [p0Name, ''];
-        const initRegion = ev0?.region || regPart || '';
-        // Si la ciutat de Gemini no apareix al text però el text sí que cita llocs reals, prioritza el del text
-        const initCity = (cityPart && appearsInText(cityPart, foldedPara))
-          ? cityPart
-          : (textPlaces[0] || cityPart || '');
-        const whoNames = [...new Set([
-          ...bEvs.flatMap(e => (e.who || []).map(id => byPersonId.get(id) || id)),
-          ...peopleIn(story, bl.text, ev0?.year ?? story.start).map(x => x.person.name),
-        ])].filter(Boolean);
-        const initWho = whoNames.join(', ');
-        const initYear = ev0
-          ? (ev0.hideYear ? '' : (ev0.displayYear || ev0.date || (Number.isFinite(ev0.year) ? formatYear(ev0.year, story.lang) : '')))
-          : '';
-        // Fidelitat estricta al text: NOMÉS llocs que surten al paràgraf + TOTS els llocs/països detectats al paràgraf
-        const connList = [], connSeen = new Set([foldTxt(initCity), foldTxt(initRegion)].filter(Boolean));
-        const addConn = (raw) => {
-          const clean = String(raw || '').trim();
-          if (!clean) return;
-          const bare = clean.replace(/^(?:<-|←|->|→)\s*/, '').split(',')[0].trim();
-          const bf = foldTxt(bare);
-          if (!bf || connSeen.has(bf)) return;
-          if (!appearsInText(bare, foldedPara)) return;
-          connSeen.add(bf);
-          connList.push(clean);
-        };
-        for (const c of (ev0?.connected || [])) addConn(c);
-        for (const e of bEvs) for (const p of (e.places || []).slice(1)) addConn(p.name);
-        for (const tp of textPlaces) addConn(tp);
-        const initConn = connList.join(', ');
-        const initSecondary = (ev0?.secondary || []).map(id => byPersonId.get(id) || id).filter(Boolean).join(', ');
-        const initSprite = ev0?.sprite || '';
+        // fitxa del paràgraf: la que l'usuari ha desat o la calculada (llocs del text, direcció de les fletxes segons el text)
+        const fx = fitxaFor(story, b) || {};
+        const initRegion = fx.region || '', initCity = fx.city || '', initWho = fx.who || '', initSecondary = fx.secondary || '';
+        const initYear = fx.year || '', initConn = fx.conn || '', initSprite = fx.sprite || '';
         const SPRITE_OPTS = [
           ['', 'Tipus d\'esdeveniment…'],
           ['battle', '⚔ Batalla'],
@@ -791,16 +749,16 @@ function wireEdits() {
           <label class="te-mfield" title="Personatge(s) principals d'aquest paràgraf (separats per comes)"><span>👤</span><input data-f="who" placeholder="Personatges principals…" value="${escapeHtml(initWho)}"></label>
           <label class="te-mfield" title="Personatges secundaris mencionats (separats per comes)"><span>👥</span><input data-f="secondary" placeholder="Personatges secundaris…" value="${escapeHtml(initSecondary)}"></label>
           <label class="te-mfield" title="Any o període clau d'aquest paràgraf"><span>📅</span><input data-f="year" placeholder="Any / període…" value="${escapeHtml(initYear)}"></label>
-          <label class="te-mfield" title="Ciutats o països vinculats amb fletxes direccionals (ex: 'Roma', '<- Pèrsia', 'Pèrsia -> Roma')"><span>➜</span><input data-f="conn" placeholder="Fletxes: Roma, <- Pèrsia, A -> B…" value="${escapeHtml(initConn)}"></label>`;
+          <label class="te-mfield" title="Fletxes de moviment, sempre Origen -> Destí (ex: 'Jerusalem -> Narbona'). Un nom sol: la direcció es dedueix del text"><span>➜</span><textarea data-f="conn" rows="1" placeholder="Fletxes: Origen -> Destí, …">${escapeHtml(initConn)}</textarea></label>`;
         const orig = { region: initRegion, city: initCity, sprite: initSprite, who: initWho, secondary: initSecondary, year: initYear, conn: initConn };
         meta.dataset.orig = JSON.stringify(orig);
-        meta.querySelectorAll('input, select').forEach(inp => {
+        meta.querySelectorAll('input, select, textarea').forEach(inp => {
           const check = () => {
-            const cur = Object.fromEntries([...meta.querySelectorAll('input, select')].map(i => [i.dataset.f, i.value.trim()]));
+            const cur = Object.fromEntries([...meta.querySelectorAll('input, select, textarea')].map(i => [i.dataset.f, i.value.trim()]));
             const dirty = Object.keys(orig).some(k => cur[k] !== orig[k]);
             meta.classList.toggle('changed', dirty);
           };
-          inp.oninput = check;
+          inp.oninput = () => { check(); if (inp.tagName === 'TEXTAREA') fit(inp); };
           inp.onchange = check;
         });
         row.appendChild(meta);
@@ -828,114 +786,33 @@ function wireEdits() {
   $('#te-save').onclick = () => {
     const story = player.story, blocks = story.doc.blocks;
     let textChanged = 0, metaChanged = 0;
-    document.querySelectorAll('#text-ed textarea').forEach(ta => {
+    document.querySelectorAll('#text-ed textarea[data-b]').forEach(ta => {
       const b = +ta.dataset.b, v = ta.value.trim();
       if (v && v !== blocks[b].text) { blocks[b].text = v; textChanged++; }
     });
 
-    // Helper per resoldre coordenades d'una ciutat/regió (primer a la història, després al nomenclàtor local)
-    const knownCoords = new Map();
-    for (const e of story.events || []) for (const p of e.places || []) if (p?.name && Array.isArray(p.coord)) knownCoords.set(p.name.toLowerCase(), p.coord);
-    const resolveCoord = (name, fallbackName = '') => {
-      const n = (name || '').trim();
-      if (!n) return null;
-      const hit = knownCoords.get(n.toLowerCase()) || localLookup(n)?.coord || (fallbackName ? (knownCoords.get(fallbackName.toLowerCase()) || localLookup(fallbackName)?.coord) : null);
-      return hit ? [...hit] : null;
-    };
-    const parseYearNum = str => {
-      const s = (str || '').trim();
-      if (!s) return null;
-      const m = s.match(/(-?\d{1,4})/);
-      if (!m) return null;
-      let y = Number(m[1]);
-      if (/a\.?\s*c|abans|bc/i.test(s) && y > 0) y = -y;
-      return y;
-    };
-
+    // la fitxa desada és la que mana sobre el mapa d'aquell paràgraf (applyFitxes la bolca als esdeveniments)
     document.querySelectorAll('#text-ed .te-meta.changed').forEach(meta => {
       const b = +meta.dataset.b;
-      const vals = Object.fromEntries([...meta.querySelectorAll('input, select')].map(i => [i.dataset.f, i.value.trim()]));
-      let ev = (story.events || []).find(e => e.block === b);
-      if (!ev) {
-        ev = { block: b, year: story.start ?? 0, date: vals.year || '', title: vals.city || vals.region || blocks[b].text.slice(0, 48), text: blocks[b].text.slice(0, 120), places: [], arrows: [], territory: [], who: [] };
-        story.events.push(ev);
-      }
-      ev.region = vals.region;
-      if (vals.sprite) ev.sprite = vals.sprite;
-      ev.secondary = vals.secondary ? vals.secondary.split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
-      // 1) Lloc principal + llocs connectats + fletxes al mapa
-      const mainCoord = resolveCoord(vals.city, vals.region) || ev.places?.[0]?.coord || story.camera?.center || [2.17, 41.38];
-      const mainLabel = vals.city || vals.region || ev.places?.[0]?.name || 'Lloc';
-      const newPlaces = [{ name: mainLabel, coord: mainCoord }];
-      const connItems = vals.conn ? vals.conn.split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
-      ev.connected = connItems;
-      const newArrows = [];
-      const realmId = ev.arrows?.[0]?.realm || story.realms?.[0]?.id || 'main';
-      const arrowKind = ev.sprite === 'naval' ? 'fleet' : ev.sprite === 'migration' ? 'migration' : (ev.sprite === 'battle' || ev.sprite === 'conquest' || ev.sprite === 'siege') ? 'army' : 'trade';
-      for (const raw of connItems) {
-        let fromName = mainLabel, toName = raw, fromCoord = mainCoord, toCoord = null;
-        const explicitDir = raw.match(/^(.+?)\s*(?:->|→)\s*(.+)$/);
-        const incoming = raw.match(/^(?:<-|←)\s*(.+)$/);
-        const outgoing = raw.match(/^(?:->|→)\s*(.+)$/);
-        if (explicitDir) {
-          fromName = explicitDir[1].trim();
-          toName = explicitDir[2].trim();
-          fromCoord = resolveCoord(fromName) || mainCoord;
-          toCoord = resolveCoord(toName);
-        } else if (incoming) {
-          fromName = incoming[1].trim();
-          toName = mainLabel;
-          fromCoord = resolveCoord(fromName);
-          toCoord = mainCoord;
-        } else {
-          toName = outgoing ? outgoing[1].trim() : raw;
-          toCoord = resolveCoord(toName);
-        }
-        if (fromCoord && toCoord) {
-          if (fromName !== mainLabel && !newPlaces.some(p => p.name.toLowerCase() === fromName.toLowerCase())) newPlaces.push({ name: fromName, coord: fromCoord });
-          if (toName !== mainLabel && !newPlaces.some(p => p.name.toLowerCase() === toName.toLowerCase())) newPlaces.push({ name: toName, coord: toCoord });
-          newArrows.push({ kind: arrowKind, realm: realmId, label: `${fromName} → ${toName}`, path: [fromCoord, toCoord] });
-        }
-      }
-      ev.places = newPlaces;
-      if (newArrows.length) ev.arrows = newArrows;
-      else if (connItems.length === 0) ev.arrows = [];
-      ev.camera = { center: mainCoord, zoom: newPlaces.length > 1 ? 4.5 : 6 };
-      if (vals.who || vals.city) {
-        const kw = (vals.who ? vals.who.split(/[,;]+/)[0].trim() : '') || vals.city;
-        if (kw) ev.keyword = { q: kw, type: vals.who ? 'personatge' : 'lloc' };
-      }
-
-      // 2) Data / període
-      if (!vals.year) {
-        ev.hideYear = true;
-        delete ev.displayYear;
-      } else {
-        ev.hideYear = false;
-        const yn = parseYearNum(vals.year);
-        if (yn != null) ev.year = yn;
-        ev.date = vals.year;
-        ev.displayYear = vals.year;
-      }
-
-      // 3) Personatges principals del paràgraf
-      const pNames = vals.who ? vals.who.split(/[,;]+/).map(x => x.trim()).filter(Boolean) : [];
+      const vals = Object.fromEntries([...meta.querySelectorAll('input, select, textarea')].map(i => [i.dataset.f, i.value.trim()]));
+      story.fitxes ||= {};
+      story.fitxes[b] = vals;
+      // personatges nous (que encara no són a la llista): viuen al lloc principal de la fitxa
+      const mainCoord = (vals.city && localLookup(vals.city)?.coord) || (vals.region && localLookup(vals.region)?.coord) || null;
+      const yr = Number((vals.year.match(/-?\d{1,4}/) || [])[0]) * (/a\.?\s*c\b|abans|\bbc/i.test(vals.year) ? -1 : 1);
+      const ev0 = story.events.find(e => e.block === b);
+      const y = Number.isFinite(yr) && yr ? yr : (ev0?.year ?? story.start ?? 0);
       story.people ||= [];
-      ev.who = pNames.map(pn => {
+      for (const pn of [vals.who, vals.secondary].join(',').split(/[,;]+/).map(x => x.trim()).filter(Boolean)) {
         const low = pn.toLowerCase();
-        let found = story.people.find(p => (p.name || '').toLowerCase() === low || (p.id || '').toLowerCase() === low || (p.aliases || []).some(a => a.toLowerCase() === low));
-        if (!found) {
-          const id = low.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || ('p' + story.people.length);
-          found = { id, name: pn, aliases: [], role: '', homes: [{ from: (ev.year ?? 0) - 50, to: (ev.year ?? 0) + 50, place: mainLabel, coord: mainCoord }] };
-          story.people.push(found);
-        } else {
-          found.homes ||= [];
-          found.homes.push({ from: (ev.year ?? 0) - 10, to: (ev.year ?? 0) + 10, place: mainLabel, coord: mainCoord });
-        }
-        return found.id;
-      });
+        const found = story.people.find(p => (p.name || '').toLowerCase() === low || (p.id || '').toLowerCase() === low || (p.aliases || []).some(a => a.toLowerCase() === low));
+        if (found || !mainCoord) continue;
+        const id = low.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || ('p' + story.people.length);
+        story.people.push({ id, name: pn, aliases: [], role: '', homes: [{ from: y - 30, to: y + 30, place: vals.city || vals.region, coord: [...mainCoord] }] });
+      }
       metaChanged++;
     });
+    if (metaChanged || textChanged) bindFitxes(story);
 
     $('#text-ed').hidden = true;
     if (!textChanged && !metaChanged) return toast('No hi ha cap canvi.');
@@ -973,7 +850,7 @@ function wireEdits() {
   // desa la imatge nova a la història (i al visor), sigui d'internet o de l'ordinador
   const applyImage = data => {
     const story = player.story, r = target.ref || {};
-    const mine = { file: null, meta: null, caption: '', title: '', ...data };
+    const mine = { file: null, meta: null, caption: '', title: '', manual: true, ...data };
     let slot = null;
     if (target.kind === 'doc' && story.doc.images[r.k]) slot = Object.assign(story.doc.images[r.k], { caption: '', ...mine });
     else if (target.kind === 'ev' && story.events[r.ei]?.images?.[r.idx]) slot = Object.assign(story.events[r.ei].images[r.idx], mine);

@@ -206,7 +206,7 @@ export class Player {
 
     // 3) llocs, figureta, fronteres i fletxes
     this.showPlaces(ev);
-    this.peopleOf(ev).forEach((p, k) => this.showPerson(p, ev.year, 400 + k * 350));
+    this.peopleOf(ev).forEach((p, k) => this.showPerson(p, ev.year, 400 + k * 350, this.story._fitxa?.[ev.block]));
     this.drawTerritory(after, true, gained);
     const arrowsMs = this.drawArrows(ev);
     if (!narrate) return;
@@ -230,8 +230,13 @@ export class Player {
   }
 
   /** Mostra un personatge al mapa allà on era (o vivia) l'any donat, amb el nom al costat. */
-  showPerson(person, year = this.t, delay = 0) {
-    const h = personHome(person, year);
+  showPerson(person, year = this.t, delay = 0, fx = null) {
+    let h = personHome(person, year);
+    // amb fitxa: la figura surt en un dels llocs de la fitxa (on viu, si n'és un; si no, al lloc principal)
+    if (fx?.main) {
+      const at = h && fx.places.find(q => Math.abs(q.coord[0] - h.coord[0]) < 0.5 && Math.abs(q.coord[1] - h.coord[1]) < 0.5);
+      if (!at) h = { place: fx.main.name, coord: fx.main.coord };
+    }
     if (!h) return false;
     const added = this.overlay.addPerson({ id: person.id, name: person.short || person.name, coord: h.coord, place: h.place || '', delay });
     if (added) this.ui.onPerson?.(person, h);
@@ -306,7 +311,7 @@ export class Player {
    * si la frase descriu un moviment entre dos llocs, una fletxa.
    * Retorna { arrived, cue } o null.
    */
-  autoScene({ text, places, year = this.t, move = false, sprite = null }) {
+  autoScene({ text, places, year = this.t, move = false, sprite = null, arrows = null }) {
     if (!places?.length) return null;
     const token = this.holdToken = Symbol();
     if (year !== this.t) { this.t = year; this.ui.onTime?.(year); this.updateContext(year); }
@@ -335,6 +340,11 @@ export class Player {
     const cue = (durMs = 2600) => {
       if (cued || this.holdToken !== token || !move || coords.length < 2) return 0;
       cued = true;
+      if (arrows) {
+        // fletxes de la fitxa: origen → destí tal com diu la fitxa del paràgraf
+        arrows.forEach((a, k) => this.overlay.addArrow({ path: a.path, kind: a.kind, color: '#e0a040', label: a.label || '', duration: durMs, delay: k * 300 }));
+        return durMs + arrows.length * 300;
+      }
       const kind = /vaixell|nau|naus|flota|navega|naveg|mar\b|port\b|barco|fleet|ship|sail/i.test(text) ? 'fleet' : /comer|mercader|ruta|caravana|trade|merchant/i.test(text) ? 'trade' : /exili|fugi|emigr|diàspora|poble|famíli|migr/i.test(text) ? 'migration' : 'army';
       this.overlay.addArrow({ path: [coords[0], coords[coords.length - 1]], kind, color: '#e0a040', label: '', duration: durMs });
       return durMs;
