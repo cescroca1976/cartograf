@@ -56,6 +56,11 @@ export class HistoryMap {
       customAttribution: 'Fronteres compostes amb <a href="https://www.naturalearthdata.com/">Natural Earth</a> · Relleu: <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles (Mapzen/AWS)</a>' +
         ' · Satèl·lit: Esri World Imagery / <a href="https://s2maps.eu">Sentinel-2 cloudless by EOX</a>',
     }), 'bottom-right');
+    // al mòbil, els crèdits del mapa queden plegats en una (i) per no tapar el mapa
+    if (matchMedia('(max-width: 700px), (max-height: 500px)').matches) {
+      const fold = () => this.map.getContainer().querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
+      this.map.once('load', fold); setTimeout(fold, 0);
+    }
     this.ready = new Promise(res => this.map.on('load', () => { this.onLoad(); res(); }));
   }
 

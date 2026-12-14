@@ -67,6 +67,10 @@ export class Viewer {
   /** Mida màxima del requadre (també la fa servir l'enquadrament del mapa). */
   static maxBox() {
     const W = innerWidth, H = innerHeight;
+    // mòbil en vertical: a dalt, a tota l'amplada, fins a un terç de la pantalla
+    if (W <= 700) return { w: W - 16, h: Math.max(140, Math.round(H * 0.34)) };
+    // mòbil en horitzontal: a l'esquerra, entre les barres de dalt (≈96 px) i la línia de temps (≈90 px)
+    if (H <= 500) return { w: Math.round(W * 0.42), h: Math.max(120, H - 96 - 96) };
     return { w: Math.min(860, Math.max(360, W * 0.42)), h: Math.max(200, H - 16 - 140) };
   }
   /** El requadre adopta la proporció de la imatge: cap espai buit al voltant. */
@@ -77,11 +81,11 @@ export class Viewer {
     let k = Math.min(m.w / w, m.h / h);
     // el peu ocupa alçada: es mesura a l'amplada final i la imatge s'encongeix el que calgui
     for (let i = 0; i < 2; i++) {
-      this.el.style.width = Math.max(300, Math.round(w * k)) + 'px';
+      this.el.style.width = Math.max(Math.min(300, m.w), Math.round(w * k)) + 'px';
       const ch = this.cap.hidden ? 0 : this.cap.offsetHeight;
       k = Math.min(m.w / w, (m.h - ch) / h);
     }
-    this.el.style.width = Math.max(300, Math.round(w * k)) + 'px';
+    this.el.style.width = Math.max(Math.min(300, m.w), Math.round(w * k)) + 'px';
     this.el.style.height = 'auto';
     this.pic.style.height = Math.round(h * k) + 'px';
   }
