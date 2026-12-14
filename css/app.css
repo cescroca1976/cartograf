@@ -469,6 +469,9 @@ body.doc #settings { left: auto; right: 16px; top: 112px; }
    Les barres d'eines llisquen de costat, els panells ocupen tota la pantalla
    i el visor d'imatges es posa a dalt, a tota l'amplada.
    ===================================================================== */
+/* botó per fer petita la imatge: només al mòbil */
+.viewer-minbtn { display: none; position: absolute; top: 8px; left: 8px; width: 34px; height: 30px; background: rgba(6, 10, 18, .7); border: 1px solid rgba(255, 215, 150, .45); color: var(--gold); border-radius: 7px; font-size: 15px; line-height: 1; cursor: pointer; z-index: 2; }
+button, .viewer { touch-action: manipulation; }
 :root { --safe-t: env(safe-area-inset-top, 0px); --safe-b: env(safe-area-inset-bottom, 0px); --safe-l: env(safe-area-inset-left, 0px); --safe-r: env(safe-area-inset-right, 0px); }
 html, body { height: 100dvh; }
 @media (hover: none) {
@@ -531,7 +534,13 @@ html, body { height: 100dvh; }
   .viewer-cap { padding: 6px 10px 7px; }
   .vc-title { font-size: 14px; }
   .vc-line, .vc-desc { font-size: 11px; }
-  .vc-desc { -webkit-line-clamp: 2; }
+  .vc-title, .vc-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .vc-desc { display: none !important; }
+  .viewer-minbtn { display: block; }
+  body.viewer-mini .viewer-cap { display: none; }
+  body.viewer-mini .viewer { left: calc(8px + var(--safe-l)); transform: none; }
+  body.viewer-mini .viewer-full { display: none; }
+  body.viewer-mini .viewer-minbtn { transform: rotate(180deg); }
 
   /* títol de capítol i subtítols */
   .chapter, body.doc .chapter { left: 50%; right: auto; top: auto; bottom: calc(150px + var(--safe-b)); transform: translateX(-50%); max-width: calc(100vw - 24px); width: max-content;
