@@ -9,7 +9,7 @@ import { Narrator } from './narrator.js';
 import { Player } from './player.js';
 import { normalizeStory, formatYear, withEra, ARROW_KINDS } from './story.js';
 import { localLookup } from './analyzer/gazetteer.js';
-import { fitxaFor, applyFitxes, imageFitsFitxa, missingPlaces, fold as foldName } from './fitxa.js';
+import { fitxaFor, applyFitxes, imageFitsFitxa, missingPlaces, unknownPlaceCandidates, fold as foldName } from './fitxa.js';
 import { lookup as wdLookup } from './analyzer/wikidata.js';
 import { enrichStoryImages } from './analyzer/images.js';
 import { spriteFor } from './sprites.js';
@@ -103,7 +103,6 @@ async function geocodeFitxes(story) {
   if (!story.doc?.blocks?.length) return;
   const mem = geoMem();
   const names = missingPlaces(story).slice(0, 80);
-  if (!names.length) return;
   const pts = story.events.flatMap(e => (e.places || []).map(p => p.coord).filter(Array.isArray));
   const c0 = pts.length ? [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length] : null;
   const dist = c => (c0 ? Math.hypot(c[0] - c0[0], c[1] - c0[1]) : 0);
@@ -130,6 +129,24 @@ async function geocodeFitxes(story) {
     }
     story.geo[foldName(name)] = coord;   // null = buscat i no trobat (no es torna a buscar)
     mem[foldName(name)] = coord;
+    if (coord) found++;
+  }
+  try { localStorage.setItem('fx-geo-v1', JSON.stringify(mem)); } catch { /* ple */ }
+  // noms propis del text que el mapa no coneix: si Wikidata diu que són un lloc (ciutat, regió, país…), entren a la fitxa
+  for (const { name } of unknownPlaceCandidates(story).slice(0, 250)) {
+    if (player.story !== story) return;
+    let coord = null;
+    try {
+      const r = await wdLookup(name, story.lang || 'ca');
+      const label = r && [r.label, ...Object.values(r.labels || {})].some(l => foldName(l || '').startsWith(foldName(name)) || foldName(name).startsWith(foldName(l || '')));
+      if (r?.coord && label && ['place', 'region', 'island', 'polity'].includes(r.kind)) coord = r.coord;
+      // si és una persona («Istemi», «Ròmul»), entra com a personatge secundari de la fitxa
+      if (label && r.kind === 'human' && !(story.people ||= []).some(p => foldName(p.name) === foldName(name))) {
+        story.people.push({ id: 'wd-' + foldName(name).replace(/[^a-z0-9]+/g, '-'), name, aliases: [], role: r.description || '', wiki: r.labels?.en || '', minor: true, homes: [] });
+        found++;
+      }
+    } catch { /* sense xarxa */ }
+    story.geo[foldName(name)] = coord; mem[foldName(name)] = coord;
     if (coord) found++;
   }
   try { localStorage.setItem('fx-geo-v1', JSON.stringify(mem)); } catch { /* ple */ }

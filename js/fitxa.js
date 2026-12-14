@@ -97,6 +97,30 @@ export function geoCoord(story, n, known = null) {
   return null;
 }
 
+/**
+ * Noms propis dels paràgrafs que no són personatges ni llocs coneguts (p. ex. «Bàctria», «Sogdiana», «Karso»):
+ * candidats a lloc que es comproven a Wikidata. Retorna [{name}] sense els ja comprovats (story.geo).
+ */
+export function unknownPlaceCandidates(story) {
+  const pn = new Set((story.people || []).flatMap(p => [p.name, ...(p.aliases || [])]).filter(Boolean).flatMap(n => [fold(n), ...fold(n).split(' ')]));
+  const out = new Map();
+  for (const bl of story.doc?.blocks || []) {
+    if (bl.k === 'h') continue;
+    const re = /(?<=[\s«"(—–,;:]|[ldLD]['’])(\p{Lu}[\p{Ll}·'’-]{2,}(?:\s+(?:de\s+|del\s+|d'|la\s+|les\s+|el\s+)?\p{Lu}[\p{Ll}·'’-]+){0,2})/gu;
+    for (const m of bl.text.matchAll(re)) {
+      const before = bl.text.slice(Math.max(0, m.index - 3), m.index);
+      if (/[.!?:]\s*$/.test(before) || /^\s*$/.test(bl.text.slice(0, m.index))) continue;   // inici de frase
+      for (const cand of [m[1], ...m[1].split(/\s+|(?<=[ldLD])['’]/).filter(w => /^\p{Lu}/u.test(w) && w.length > 3)]) {
+        const k = fold(cand);
+        if (k.length < 4 || pn.has(k) || out.has(k) || k in (story.geo || {})) continue;
+        if (okPlace(localLookup(cand))) continue;
+        out.set(k, { name: cand });
+      }
+    }
+  }
+  return [...out.values()];
+}
+
 /** Noms de les fitxes que encara no tenen coordenada (per buscar-los a internet). */
 export function missingPlaces(story) {
   const out = new Set();
@@ -130,9 +154,45 @@ export function textPlaces(story, text) {
     };
     if (tryName(cand)) continue;
     // «Imperi Sassànida de Pèrsia» → també «Pèrsia»; «Ducat de Borgonya» → «Borgonya»
-    if (cand.includes(' ')) for (const w of cand.split(/\s+/).filter(w => /^\p{Lu}/u.test(w))) tryName(w);
+    if (/[\s'’]/.test(cand)) for (const w of cand.split(/\s+|(?<=[ldLD])['’]/).filter(w => /^\p{Lu}/u.test(w))) tryName(w);
   }
   return found;
+}
+
+// ---------- grups i comunitats (pobles, dinasties, ordes, minories…) ----------
+// En català s'escriuen en minúscula: es reconeixen per una llista i pel sufix (-ites, -ides…) darrere d'un article.
+const GROUPS = ('huns blancs|huns|escites|sàrmates|alans|gots|visigots|ostrogots|vàndals|sueus|francs|burgundis|longobards|merovingis|carolingis|capets|omeies|abbàssides|fatimites|almoràvits|almohades|nassarites|' +
+  'radhanites|kidarites|heftalites|sassànides|aquemènides|parts|medes|assiris|babilonis|hitites|fenicis|cartaginesos|ibers|celtes|celtibers|gals|saxons|anglosaxons|normands|vikings|' +
+  'khàzars|magiars|búlgars|eslaus|àvars|mongols|tàrtars|göktürks|seljúcides|otomans|berbers|amazics|sarraïns|mossàrabs|mudèjars|moriscos|sefardites|asquenazites|levites|samaritans|esenis|fariseus|' +
+  'càtars|albigesos|templers|hospitalers|croats|almogàvers|desposyni|nestorians|arrians|zoroastrians|maniqueus|mags|exiliarques|califes|emirs|druides|bàrbars|pagesos de remença|remences|' +
+  'jueus|cristians|musulmans|romans|grecs|àrabs|perses|turcs|egipcis|hebreus|israelites|catalans|castellans|aragonesos|occitans|genovesos|venecians|pisans|bizantins|armenis|georgians|sirians|etíops').split('|');
+// gentilicis que també fan d'adjectiu («comerciants jueus»): només compten amb article davant («els jueus»)
+const ADJ = new Set('jueus cristians musulmans romans grecs àrabs perses turcs egipcis hebreus catalans castellans aragonesos occitans genovesos venecians pisans bizantins armenis georgians sirians etíops asquenazites sefardites parts mags califes emirs'.split(' '));
+const ARTICLE = "(?:els|les|dels|de les|als|a les|pels|per les|uns|unes|aquests|aquestes|tots els)\\s+";
+const capFirst = x => x.charAt(0).toUpperCase() + x.slice(1);
+
+/** Grups i comunitats que surten al text, tal com hi surten (en majúscula inicial), amb el nombre de mencions. */
+export function textGroups(text) {
+  const F = ' ' + fold(text) + ' ';
+  const found = new Map();
+  const add = (name, n = 1) => { const k = fold(name); const cur = found.get(k); if (cur) cur.n += n; else found.set(k, { name: capFirst(name), n }); };
+  const taken = [];
+  for (const g of GROUPS.slice().sort((a, b) => b.length - a.length)) {
+    const gf = fold(g);
+    const re = new RegExp(`(${ARTICLE})?(?<![\\p{L}])${esc(gf)}(?![\\p{L}])`, 'gu');
+    let n = 0;
+    for (const m of F.matchAll(re)) {
+      const i = m.index + (m[1]?.length || 0);
+      if (taken.some(([a, b]) => i < b && i + gf.length > a)) continue;
+      if (ADJ.has(g) && !m[1] && !/(?:,|\bi|\bo)\s+$/.test(F.slice(Math.max(0, i - 4), i))) continue;
+      taken.push([i, i + gf.length]); n++;
+    }
+    if (n) add(g, n);
+  }
+  // altres grups pel sufix, darrere d'un article o d'una enumeració: «els kidarites», «dels radhanites», «huns blancs o kidarites»
+  const re = new RegExp(`(?:${ARTICLE}|\\bo\\s+|,\\s+)([a-zà-ÿ·]{4,}(?:ites|ides|ïtes|ingis|ians|ianes|ics))(?![\\p{L}])`, 'gu');
+  for (const m of F.matchAll(re)) if (!found.has(fold(m[1])) && !/^(?:politics|economics|antics|publics|catolics|historics|unics|basics)$/.test(m[1])) add(m[1]);
+  return [...found.values()];
 }
 
 /** El nom (net de fletxes i del país «, França») surt al paràgraf? */
@@ -176,8 +236,15 @@ export function fitxaFor(story, b) {
   const named = peopleIn(story, text, yr).map(x => x.person);
   const whoP = [...new Set([...evs.flatMap(e => (e.who || []).map(id => byId.get(id)).filter(Boolean)), ...named])];
   const secIds = new Set(evs.flatMap(e => e.secondary || []));
-  const who = whoP.filter(p => !secIds.has(p.id) && !secIds.has(p.name)).map(p => p.name);
-  const secondary = [...secIds].map(id => byId.get(id)?.name || id).filter(n => !who.includes(n));
+  const who = whoP.filter(p => !secIds.has(p.id) && !secIds.has(p.name) && !p.minor).map(p => p.name);
+  const secondary = [...new Set([...[...secIds].map(id => byId.get(id)?.name || id), ...whoP.filter(p => p.minor).map(p => p.name)])].filter(n => !who.includes(n));
+  // grups i comunitats del paràgraf: principals si en parla més d'un cop, si no secundaris
+  const have = new Set([...who, ...secondary].map(fold));
+  for (const g of textGroups(text)) {
+    if (have.has(fold(g.name)) || [...have].some(h => h.includes(fold(g.name)))) continue;
+    have.add(fold(g.name));
+    (g.n > 1 ? who : secondary).push(g.name);
+  }
   // llocs vinculats: només els que surten al paràgraf; direcció segons el text
   const names = [], seen = new Set([fold(city), fold(region)].filter(Boolean));
   const explicit = [];
@@ -343,7 +410,7 @@ export function findPerson(story, name, main = null, year = '') {
   if (!main?.coord) return null;
   const y = Number((String(year).match(/-?\d{1,4}/) || [])[0]) || 0;
   const id = 'fx-' + l.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  p = { id, name: name.trim(), aliases: [], role: '', auto: true, homes: [{ from: y ? y - 40 : -1e5, to: y ? y + 40 : 1e5, place: main.name, coord: [...main.coord] }] };
+  p = { id, name: name.trim(), aliases: [], role: '', auto: true, ...(GROUPS.includes(l) || /(?:ites|ides)$/.test(l) ? { kind: 'group' } : {}), homes: [{ from: y ? y - 40 : -1e5, to: y ? y + 40 : 1e5, place: main.name, coord: [...main.coord] }] };
   all.push(p);
   return p;
 }
