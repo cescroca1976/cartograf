@@ -79,6 +79,37 @@ export function arrowKindFor(text, sprite) {
   return 'migration';
 }
 
+// ---------- coordenades ----------
+const partsOf = n => [n, ...String(n).split(/\s*[\/,]\s*|\s+\(|\)/).map(x => x.trim()).filter(x => x.length > 2)];
+/**
+ * Coordenada d'un nom: llocs de la història → nomenclàtor local → story.geo (cercat a Wikidata/Viquipèdia).
+ * Prova també les parts d'un nom compost («Mísia/Il·líria», «Tàrraco (Tarragona)»).
+ */
+export function geoCoord(story, n, known = null) {
+  if (!n) return null;
+  for (const part of partsOf(n)) {
+    const k = fold(part);
+    let c = known?.get(k);
+    if (!c) for (const e of story.events || []) { const p = (e.places || []).find(p => Array.isArray(p.coord) && fold(p.name.split(',')[0]) === k); if (p) { c = p.coord; break; } }
+    c ||= story.geo?.[k] || localLookup(part)?.coord;
+    if (Array.isArray(c)) return [...c];
+  }
+  return null;
+}
+
+/** Noms de les fitxes que encara no tenen coordenada (per buscar-los a internet). */
+export function missingPlaces(story) {
+  const out = new Set();
+  const blocks = story.doc?.blocks || [];
+  blocks.forEach((bl, b) => {
+    if (bl.k === 'h') return;
+    const f = fitxaFor(story, b); if (!f) return;
+    const names = [f.city, f.region, ...parseConn(f.conn).flatMap(r => r.split(/\s*(?:->|→|<-|←)\s*/))].map(x => (x || '').trim()).filter(Boolean);
+    for (const n of names) if (!geoCoord(story, n) && story.geo?.[fold(n)] !== null) out.add(n);
+  });
+  return [...out];
+}
+
 // ---------- llocs del text ----------
 function okPlace(v) { return v?.coord && (v.rank === 0 || v.sel || (v.kind === 'place' && v.rank <= 7) || (v.kind === 'region' && v.rank <= 50)); }
 
@@ -94,7 +125,7 @@ export function textPlaces(story, text) {
       const cf = fold(c);
       if (cf.length < 3 || seen.has(cf) || skip.has(cf) || [...pnames].some(s => s.length > 3 && s.includes(cf) && cf.length > 4)) return false;
       const v = localLookup(c);
-      if (!okPlace(v)) return false;
+      if (!okPlace(v) && !(story.geo?.[cf]) ) return false;
       seen.add(cf); found.push(c); return true;
     };
     if (tryName(cand)) continue;
@@ -150,7 +181,7 @@ export function fitxaFor(story, b) {
   // llocs vinculats: només els que surten al paràgraf; direcció segons el text
   const names = [], seen = new Set([fold(city), fold(region)].filter(Boolean));
   const explicit = [];
-  const coordOf = n => !n ? null : evs.flatMap(e => e.places || []).find(p => fold(p.name.split(',')[0]) === fold(n))?.coord || localLookup(n)?.coord;
+  const coordOf = n => !n ? null : evs.flatMap(e => e.places || []).find(p => fold(p.name.split(',')[0]) === fold(n))?.coord || geoCoord(story, n);
   const add = raw => {
     const r = String(raw || '').trim(); if (!r) return;
     const pair = r.match(/^(.+?)\s*(?:->|→)\s*(.+)$/);
@@ -225,9 +256,6 @@ export function directConnections({ text, city, names, explicit = [], sprite, co
     const cn = coordOf(n), cc = coordOf(city);
     const h = cn && cc && hints.find(([a, c]) => (near(a, cn, 1) && near(c, cc, 1)) || (near(a, cc, 1) && near(c, cn, 1)));
     if (h) { near(h[0], cn, 1) ? push(n, city) : push(city, n); continue; }
-    // un lloc que el text només anomena (sense cap moviment) no porta fletxa, llevat que la IA el marqui com a vinculat
-    // o que el paràgraf només parli d'aquest lloc i del principal
-    if (ai && !ai.has(fold(n)) && names.length > 1) continue;
     if (mainRole === 'to') push(n, city);
     else if (mainRole === 'from') push(city, n);
     else {
@@ -253,13 +281,16 @@ const SEA = new Map();
 export function resolveFitxa(story, f, b, ev0 = null) {
   const known = new Map();
   for (const e of story.events || []) for (const p of e.places || []) if (p?.name && Array.isArray(p.coord)) { const k = fold(p.name.split(',')[0]); if (!known.has(k)) known.set(k, p.coord); }
-  const coord = n => { if (!n) return null; const k = fold(String(n).split(',')[0]); const c = known.get(k) || localLookup(n)?.coord || localLookup(String(n).split(',')[0])?.coord; return c ? [...c] : null; };
+  const coord = n => geoCoord(story, n, known);
   const text = story.doc?.blocks?.[b]?.text || '';
   const mainName = f.city || f.region || ev0?.places?.[0]?.name || '';
   const mainCoord = coord(f.city) || (f.city && ev0?.places?.[0]?.coord && fold(f.city) === fold(ev0.places[0].name.split(',')[0]) ? ev0.places[0].coord : null) || coord(f.region) || null;
   const main = mainCoord ? { name: mainName, coord: mainCoord } : null;
   const places = main ? [main] : [];
   const addPlace = (name, c) => { if (!c || places.some(p => fold(p.name) === fold(name))) return; if (main && near(c, main.coord, 0.15)) return; places.push({ name, coord: c }); };
+  // la regió de la fitxa també es marca al mapa (si no és el mateix lloc que el principal)
+  const rc = f.region && !fold(mainName).includes(fold(f.region)) ? coord(f.region) : null;
+  if (rc) { addPlace(f.region, rc); const r = places.find(p => p.name === f.region); if (r) r.kind = 'region'; }
   // conn: «A -> B», «<- A», «-> A» o «A» (aquest últim: direcció segons el text)
   const items = parseConn(f.conn);
   const bare = items.filter(r => !/->|→|<-|←/.test(r));
@@ -289,10 +320,32 @@ export function resolveFitxa(story, f, b, ev0 = null) {
     if (!path && kind === 'fleet') { try { const k = ca + '>' + cc; if (!SEA.has(k)) SEA.set(k, seaRoute(ca, cc)); path = SEA.get(k); } catch { /* sense ruta per mar */ } }
     arrows.push({ kind, label: `${a} → ${c}`, from: a, to: c, path: path?.length >= 2 ? path : [ca, cc], fitxa: true });
   }
-  const findPerson = n => { const l = fold(n); return (story.people || []).find(p => fold(p.name) === l || fold(p.id) === l || (p.aliases || []).some(x => fold(x) === l)); };
-  const people = parseConn(f.who).map(findPerson).filter(Boolean);
-  const secondary = parseConn(f.secondary).map(findPerson).filter(Boolean).filter(p => !people.includes(p));
+  const people = parseConn(f.who).map(n => findPerson(story, n, main, f.year)).filter(Boolean);
+  const secondary = parseConn(f.secondary).map(n => findPerson(story, n, main, f.year)).filter(Boolean).filter(p => !people.includes(p));
   return { main, places, arrows, people, secondary, kind };
+}
+
+/**
+ * Personatge de la fitxa: el de la llista (nom, id, àlies, o un nom que conté l'altre: «Teodosi I el Gran» / «Teodosi I»).
+ * Si no hi és, se'n crea un que viu al lloc principal de la fitxa, perquè surti igualment al mapa.
+ */
+export function findPerson(story, name, main = null, year = '') {
+  const l = fold(name).trim();
+  if (l.length < 2) return null;
+  const all = story.people ||= [];
+  const names = p => [p.name, p.id, p.short, ...(p.aliases || [])].filter(Boolean).map(fold);
+  let p = all.find(p => names(p).includes(l));
+  if (!p) {
+    const re = x => new RegExp(`(?<![\\p{L}])${esc(x)}(?![\\p{L}])`, 'u');
+    p = all.find(p => names(p).some(n => n.length > 3 && (re(n).test(l) || re(l).test(n))));
+  }
+  if (p) return p;
+  if (!main?.coord) return null;
+  const y = Number((String(year).match(/-?\d{1,4}/) || [])[0]) || 0;
+  const id = 'fx-' + l.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  p = { id, name: name.trim(), aliases: [], role: '', auto: true, homes: [{ from: y ? y - 40 : -1e5, to: y ? y + 40 : 1e5, place: main.name, coord: [...main.coord] }] };
+  all.push(p);
+  return p;
 }
 
 /** Cerques d'imatge d'una fitxa: personatges primer, després el paratge principal i els llocs vinculats. */

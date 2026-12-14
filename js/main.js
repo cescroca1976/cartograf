@@ -9,7 +9,8 @@ import { Narrator } from './narrator.js';
 import { Player } from './player.js';
 import { normalizeStory, formatYear, withEra, ARROW_KINDS } from './story.js';
 import { localLookup } from './analyzer/gazetteer.js';
-import { fitxaFor, applyFitxes, imageFitsFitxa } from './fitxa.js';
+import { fitxaFor, applyFitxes, imageFitsFitxa, missingPlaces, fold as foldName } from './fitxa.js';
+import { lookup as wdLookup } from './analyzer/wikidata.js';
 import { enrichStoryImages } from './analyzer/images.js';
 import { spriteFor } from './sprites.js';
 import { DocDirector, fmtClock } from './documentary.js';
@@ -60,6 +61,7 @@ async function boot() {
 
 export function loadStory(raw) {
   const story = normalizeStory(raw);
+  if (story.doc?.blocks?.length) story.geo = { ...geoMem(), ...(story.geo || {}) };
   bindFitxes(story);
   director.stop();
   narrator.storyTitle = story.title || '';
@@ -77,6 +79,7 @@ export function loadStory(raw) {
   if (!director.active) { ui.onDocImage(null); ui.onSubtitle(''); }
   viewer.clear();
   buildEras(story);
+  geocodeFitxes(story);
   return story;
 }
 
@@ -87,6 +90,54 @@ function bindFitxes(story) {
     const idx = applyFitxes(story);
     Object.defineProperty(story, '_fitxa', { value: idx, writable: true, configurable: true, enumerable: false });
   } catch (e) { console.warn('Fitxes', e); }
+}
+
+// memòria cau al navegador dels llocs trobats a internet: no es tornen a buscar
+function geoMem() { try { return JSON.parse(localStorage.getItem('fx-geo-v1') || '{}'); } catch { return {}; } }
+
+/**
+ * Llocs de les fitxes que el nomenclàtor local no coneix («Mísia», «Il·líria», «Karso»…): es busquen gratis a
+ * Wikidata i a la Viquipèdia, es desen a story.geo i el mapa es refà perquè hi surtin.
+ */
+async function geocodeFitxes(story) {
+  if (!story.doc?.blocks?.length) return;
+  const mem = geoMem();
+  const names = missingPlaces(story).slice(0, 80);
+  if (!names.length) return;
+  const pts = story.events.flatMap(e => (e.places || []).map(p => p.coord).filter(Array.isArray));
+  const c0 = pts.length ? [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length] : null;
+  const dist = c => (c0 ? Math.hypot(c[0] - c0[0], c[1] - c0[1]) : 0);
+  const wikiCoord = async (n, lang) => {
+    try {
+      const j = await fetch(`https://${lang}.wikipedia.org/w/api.php?action=query&format=json&origin=*&redirects=1&prop=coordinates&titles=${encodeURIComponent(n)}`).then(r => r.json());
+      const c = Object.values(j.query?.pages || {})[0]?.coordinates?.[0];
+      return c ? [Math.round(c.lon * 1000) / 1000, Math.round(c.lat * 1000) / 1000] : null;
+    } catch { return null; }
+  };
+  let found = 0;
+  story.geo ||= {};
+  for (const name of names) {
+    if (player.story !== story) return;
+    let coord = null;
+    for (const part of [name, ...name.split(/\s*[\/,]\s*|\s+\(|\)/).map(x => x.trim()).filter(x => x.length > 2 && x !== name)]) {
+      try {
+        const r = await wdLookup(part, story.lang || 'ca');
+        const cands = [r?.coord, ...(r?.alts || []).map(a => a.coord)].filter(Array.isArray);
+        coord = cands.sort((a, b) => dist(a) - dist(b))[0] || null;
+      } catch { /* sense xarxa */ }
+      coord ||= await wikiCoord(part, story.lang || 'ca') || await wikiCoord(part, 'en');
+      if (coord) break;
+    }
+    story.geo[foldName(name)] = coord;   // null = buscat i no trobat (no es torna a buscar)
+    mem[foldName(name)] = coord;
+    if (coord) found++;
+  }
+  try { localStorage.setItem('fx-geo-v1', JSON.stringify(mem)); } catch { /* ple */ }
+  if (!found || player.story !== story) return;
+  bindFitxes(story);
+  director.anchorEvents();
+  ui.onDocLoad?.(director);
+  console.info(`Fitxes: ${found} llocs nous situats al mapa`);
 }
 
 // ---------- callbacks del reproductor ----------

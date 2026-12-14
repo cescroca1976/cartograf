@@ -304,6 +304,14 @@ export class DocDirector {
         const fx = this.story._fitxa?.[b] || null;
         const fxPlace = p => !fx || fx.places.some(q => fold(q.name.split(',')[0]) === fold(p.name.split(',')[0]) || (Math.abs(q.coord[0] - p.coord[0]) < 0.3 && Math.abs(q.coord[1] - p.coord[1]) < 0.3));
         const mentioned = peopleIn(this.story, sentence, yr).filter(x => !fx || fx.people.has(x.person.id));
+        if (fx && s === 0) {
+          // paràgraf nou: fora els personatges d'altres paràgrafs; els de la fitxa que el text no anomena tal qual
+          // (àlies, títols: «Teodosi I el Gran») surten igualment durant la primera frase
+          this.player.overlay.keepPeople(fx.people);
+          const named = new Set(peopleIn(this.story, blocks[b].text, yr).map(x => x.person.id));
+          const byId = new Map((this.story.people || []).map(p => [p.id, p]));
+          [...fx.people].filter(id => !named.has(id) && byId.has(id)).forEach((id, k) => mentioned.push({ person: byId.get(id), f: Math.min(0.85, 0.08 + k * 0.15) }));
+        }
         const addedIds = new Set();
         for (const { person, f } of mentioned) {
           addedIds.add(person.id);
@@ -322,7 +330,9 @@ export class DocDirector {
           }
         }
         // frase sense esdeveniment propi però que parla d'un lloc: escena automàtica en aquell lloc
-        if (!staged.length && this.autoScenes !== false && blocks[b].k !== 'h') {
+        // amb fitxa: un cop l'escena del paràgraf ja és al mapa (tots els seus llocs i fletxes), no s'esborra fins al paràgraf següent
+        if (fx && staged.length) this.fxShown = b;
+        if (!staged.length && this.autoScenes !== false && blocks[b].k !== 'h' && !(fx && this.fxShown === b)) {
           let places = this.placesIn(sentence).filter(fxPlace);
           // si no hi ha cap lloc però sí un personatge, anem allà on era
           if (!places.length) {
