@@ -463,3 +463,174 @@ body.doc #settings { left: auto; right: 16px; top: 112px; }
 .drive-dot.on { background: #5fd38a; box-shadow: 0 0 6px #5fd38a; }
 .drive-gate { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 1000; padding: 22px 26px; display: flex; flex-direction: column; gap: 10px; align-items: center; text-align: center; max-width: 380px; }
 .drive-gate p { margin: 0; }
+
+/* =====================================================================
+   MÒBIL: telèfons en vertical (≤ 700 px d'amplada) i en horitzontal (≤ 500 px d'alçada).
+   Les barres d'eines llisquen de costat, els panells ocupen tota la pantalla
+   i el visor d'imatges es posa a dalt, a tota l'amplada.
+   ===================================================================== */
+/* botó per fer petita la imatge: només al mòbil */
+.viewer-minbtn { display: none; position: absolute; top: 8px; left: 8px; width: 34px; height: 30px; background: rgba(6, 10, 18, .7); border: 1px solid rgba(255, 215, 150, .45); color: var(--gold); border-radius: 7px; font-size: 15px; line-height: 1; cursor: pointer; z-index: 2; }
+button, .viewer { touch-action: manipulation; }
+:root { --safe-t: env(safe-area-inset-top, 0px); --safe-b: env(safe-area-inset-bottom, 0px); --safe-l: env(safe-area-inset-left, 0px); --safe-r: env(safe-area-inset-right, 0px); }
+html, body { height: 100dvh; }
+@media (hover: none) {
+  .viewer .viewer-full { opacity: .85; }
+  .tl-events b { width: 3px; }
+}
+@media (max-width: 700px), (max-height: 500px) {
+  /* barres superiors: una sola fila que llisca amb el dit */
+  .top-right, .edit-tools { left: calc(8px + var(--safe-l)); right: calc(8px + var(--safe-r)); gap: 6px; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .top-right::-webkit-scrollbar, .edit-tools::-webkit-scrollbar { display: none; }
+  .top-right { top: calc(8px + var(--safe-t)); justify-content: flex-start; padding-bottom: 2px; }
+  .top-right > * { flex: none; }
+  .top-right .pill-btn, .top-right .cta-btn { padding: 7px 10px; font-size: 12px; border-radius: 9px; white-space: nowrap; }
+  #sel-voice-top { max-width: 140px !important; }
+  .edit-tools { top: calc(52px + var(--safe-t)); padding: 4px 6px; border-radius: 10px; }
+  .edit-tools > * { flex: none; }
+  .edit-tools button { padding: 6px 9px; white-space: nowrap; }
+  .edit-tools .et-sq { width: 32px; }
+  .top-left { top: calc(52px + var(--safe-t)); left: calc(8px + var(--safe-l)); width: auto; right: calc(8px + var(--safe-r)); max-width: none; gap: 6px; }
+  .title-pill { padding: 6px 8px 6px 12px; }
+  .title-pill h1 { font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .title-pill .subtitle { display: none; }
+  .callout { max-height: 26vh; max-height: 26dvh; }
+  .callout-body { padding: 10px 12px; }
+  .callout-title { font-size: 18px; margin-bottom: 4px; }
+  .callout-year { font-size: 18px; }
+  .callout-summary { font-size: 12.5px; line-height: 1.45; }
+  .dock, .legend, .stop-check, #sel-speed, .tl-ctx, .ctx-note { display: none !important; }
+
+  /* línia de temps compacta */
+  .tlbar { left: calc(8px + var(--safe-l)); right: calc(8px + var(--safe-r)); bottom: calc(8px + var(--safe-b)); padding: 7px 10px 4px; gap: 4px; }
+  .tl-top { gap: 8px; }
+  .tl-era-wrap { gap: 6px; }
+  .era-link { font-size: 15px; }
+  .tl-controls { gap: 6px; }
+  .ctrl-btn { width: 36px; height: 36px; font-size: 14px; }
+  .play-btn { height: 36px; padding: 0 14px; }
+  .play-btn .i-play, .play-btn .i-pause { font-size: 0; }
+  .play-btn .i-play::before { content: '▶'; font-size: 15px; }
+  .play-btn .i-pause::before { content: '❚❚'; font-size: 13px; }
+  .tl-track-wrap { height: 34px; }
+  .tl-handle { width: 20px; height: 20px; margin-left: -10px; top: 1px; }
+  .tl-ticks { font-size: 9.5px; }
+  .tl-ticks span.chap { font-size: 9px; max-width: 64px; overflow: hidden; text-overflow: ellipsis; }
+  .tl-ticks span:last-child:not(:first-child) { transform: translateX(-100%); }
+  .tl-tip { max-width: calc(100vw - 40px); }
+  body.editing .tlbar, body.editing .top-left, body.editing .legend { left: calc(8px + var(--safe-l)); }
+
+  /* any i controls del mapa: es pot fer zoom amb dos dits */
+  .map-controls-right { right: calc(10px + var(--safe-r)); bottom: calc(96px + var(--safe-b)); gap: 6px; }
+  .year-display { font-size: 30px; }
+  .map-btn-stack button { width: 38px; height: 36px; }
+  #btn-zoom-in, #btn-zoom-out { display: none; }
+  .maplibregl-ctrl-bottom-right { bottom: calc(90px + var(--safe-b)); right: auto; left: 4px; }
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl { margin: 0 0 6px 4px; float: left; }
+
+  /* visor d'imatges: a dalt, centrat, a tota l'amplada (la mida exacta la posa viewer.js) */
+  .viewer { top: calc(96px + var(--safe-t)); left: 50%; transform: translateX(-50%); max-width: calc(100vw - 16px); border-radius: 10px; }
+  body:not(.doc) .viewer { top: calc(52px + var(--safe-t)); }
+  .viewer-cap { padding: 6px 10px 7px; }
+  .vc-title { font-size: 14px; }
+  .vc-line, .vc-desc { font-size: 11px; }
+  .vc-title, .vc-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .vc-desc { display: none !important; }
+  .viewer-minbtn { display: block; }
+  body.viewer-mini .viewer-cap { display: none; }
+  body.viewer-mini .viewer { left: calc(8px + var(--safe-l)); transform: none; }
+  body.viewer-mini .viewer-full { display: none; }
+  body.viewer-mini .viewer-minbtn { transform: rotate(180deg); }
+
+  /* títol de capítol i subtítols */
+  .chapter, body.doc .chapter { left: 50%; right: auto; top: auto; bottom: calc(150px + var(--safe-b)); transform: translateX(-50%); max-width: calc(100vw - 24px); width: max-content;
+    text-align: center; font-size: 21px; padding: 8px 14px; animation: chapterInMob 4.5s ease forwards; }
+  @keyframes chapterInMob { 0% { opacity: 0; } 15%, 78% { opacity: 1; } 100% { opacity: 0; } }
+  .subtitles { width: calc(100vw - 16px); bottom: calc(96px + var(--safe-b)); font-size: 14px; line-height: 1.4; padding: 7px 12px; }
+  body.has-subs .map-controls-right { display: none; }
+  body.has-subs .chapter { bottom: calc(205px + var(--safe-b)); }
+  .tl-era-wrap { overflow: hidden; }
+  .toast { top: auto; bottom: calc(100px + var(--safe-b)); max-width: calc(100vw - 24px); font-size: 12.5px; padding: 9px 12px; }
+
+  /* panells: ocupen tota la pantalla */
+  .popover, body.doc #settings, .drive-panel { left: calc(8px + var(--safe-l)); right: calc(8px + var(--safe-r)); top: calc(52px + var(--safe-t)); width: auto; max-height: calc(100dvh - 160px); font-size: 13.5px; z-index: 44; }
+  .popover select, .drive-panel input[type=text], .drive-panel input[type=email] { font-size: 16px; padding: 8px; }
+  .popover label.row { padding: 3px 0; }
+  .popover input[type=checkbox] { width: 18px; height: 18px; }
+  .drawer { width: 100vw; padding-top: var(--safe-t); padding-bottom: var(--safe-b); }
+  .drawer header { padding: 12px 14px 0; }
+  .drawer .tabs { overflow-x: auto; scrollbar-width: none; padding: 8px 8px 0; }
+  .drawer .tabs button { white-space: nowrap; padding: 9px 10px; }
+  .drawer .pane { padding: 12px 14px 20px; }
+  .drawer textarea, .drawer input[type=text], .drawer input[type=number], .drawer select { font-size: 16px; }
+  .drawer .btn { padding: 9px 12px; }
+  .drawer label.row { display: block; line-height: 1.45; }
+  .drawer label.row input[type=checkbox] { vertical-align: -3px; margin: 0 6px 0 0; }
+  .drawer label.row select { margin-left: 6px; padding: 4px 6px; border-radius: 6px; background: rgba(255, 255, 255, .07); border: 1px solid var(--line); }
+  body.doc .era-link { display: none; }
+  .drive-gate { max-width: calc(100vw - 32px); padding: 18px; }
+  .lightbox-inner { max-width: 100vw; padding: 10px; }
+  .lightbox-title { font-size: 18px; }
+
+  /* text del documental + fitxa de cada paràgraf */
+  .text-ed { position: fixed; inset: 0; width: auto; border-radius: 0; z-index: 46; padding-top: var(--safe-t); padding-bottom: var(--safe-b); }
+  .te-head { padding: 8px 10px; gap: 8px; }
+  .te-head b { flex: 1; font-size: 17px; }
+  .te-hint { display: none; }
+  .te-head .cta-btn, .te-head .pill-btn { padding: 8px 14px; }
+  .te-body { padding: 10px 8px 60px; }
+  .te-row { grid-template-columns: 1fr; gap: 6px; margin-bottom: 16px; }
+  .te-body textarea { font-size: 16px; line-height: 1.5; padding: 8px; }
+  .te-body textarea.h { font-size: 17px; }
+  .te-meta { font-size: 13px; padding: 8px; gap: 6px; }
+  .te-mfield input, .te-mfield select { font-size: 16px; padding: 6px 8px; }
+
+  /* triar una altra imatge: pantalla completa, miniatures en una tira a baix */
+  .img-pick { position: fixed; inset: 0; width: auto; bottom: 0; border-radius: 0; z-index: 46; padding-top: var(--safe-t); padding-bottom: var(--safe-b); }
+  .ip-head { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 8px; gap: 6px; }
+  .ip-head > * { flex: none; }
+  .ip-head b { display: none; }
+  .ip-head input { min-width: 0 !important; width: 62vw; flex: none !important; font-size: 16px; }
+  #ip-close { order: -1; }
+  #ip-ctxbar { padding: 4px 8px 6px !important; gap: 6px !important; }
+  .ip-main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+  .ip-list { order: 2; flex-direction: row; overflow-x: auto; overflow-y: hidden; border-right: 0; border-top: 1px solid rgba(255, 255, 255, .08); padding: 6px; }
+  .ip-item { width: 112px; height: 84px; }
+  .ip-preview { min-height: 0; }
+  .ip-cap { max-height: 22vh; overflow: auto; padding: 6px 10px; }
+  .ip-zoombar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .ip-zoombar > * { flex: none; }
+  .ip-hint { display: none; }
+  .ip-foot { justify-content: flex-end; }
+  .img-pick button { padding: 8px 11px; }
+  .img-pick.fs .ip-zoombar { left: 8px; right: 8px; bottom: calc(8px + var(--safe-b)); transform: none; max-width: none; }
+  .img-pick.fs .ip-cap { left: 8px; right: 8px; max-width: none; top: calc(8px + var(--safe-t)); }
+  .img-pick.fs #ip-fsinfo { display: none !important; }
+}
+
+/* telèfon en horitzontal: poc alt. El visor va a l'esquerra, entre les barres de dalt i la línia de temps */
+@media (max-height: 500px) and (min-width: 701px) {
+  .viewer { left: calc(8px + var(--safe-l)); transform: none; top: calc(96px + var(--safe-t)); }
+  body:not(.doc) .viewer { top: calc(52px + var(--safe-t)); }
+  .top-left { width: 300px; right: auto; }
+  .callout { max-height: calc(100dvh - 190px); }
+  .chapter, body.doc .chapter { left: auto; right: calc(12px + var(--safe-r)); transform: none; bottom: auto; top: calc(100px + var(--safe-t)); max-width: 46vw; font-size: 18px; }
+  .subtitles { width: 52vw; left: auto; right: calc(8px + var(--safe-r)); transform: none; }
+  .map-controls-right { bottom: calc(92px + var(--safe-b)); }
+  .year-display { font-size: 26px; }
+  #btn-3d, #btn-north { height: 30px; }
+  .tlbar { padding: 5px 10px 2px; }
+  .tl-track-wrap { height: 30px; }
+  .text-ed .te-row { grid-template-columns: 1fr 240px; }
+  .ip-main { grid-template-columns: 150px 1fr; grid-template-rows: none; }
+  .ip-list { order: 0; flex-direction: column; overflow-y: auto; overflow-x: hidden; border-top: 0; border-right: 1px solid rgba(255, 255, 255, .08); }
+  .ip-item { width: auto; height: 90px; }
+}
+body:not(.doc) #btn-subs { display: none; }
+#btn-subs:not(.on) { opacity: .45; }
+@media (max-width: 360px) {
+  .ctrl-btn { width: 31px; }
+  .play-btn { padding: 0 10px; }
+  .tl-controls { gap: 4px; }
+  .audio-pill { font-size: 10px; padding: 2px 6px; }
+}
