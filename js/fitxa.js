@@ -40,9 +40,16 @@ export function placeRoles(text, names) {
   hits.sort((a, b) => a.i - b.i || b.end - a.end);
   // noms dins d'un altre de més llarg («Jerusalem» dins «Regne de Jerusalem») no compten dues vegades
   const kept = hits.filter((h, k) => !hits.some((o, j) => j !== k && o.i <= h.i && o.end >= h.end && (o.end - o.i) > (h.end - h.i)));
+  // incisos («(Tarragona)», «—on alguns arqueòlegs…—»): no trenquen una enumeració de destins
+  const asides = [...F.matchAll(/\([^)]*\)|—[^—]*—|–[^–]*–/g)].map(m => [m.index, m.index + m[0].length]);
+  const inAside = i => asides.some(([a, b]) => i > a && i < b);
+  const noAsides = g => g.replace(/\([^)]*\)|—[^—]*—|–[^–]*–/g, ' ').replace(/\s+/g, ' ');
+  kept.forEach(h => { h.aside = inAside(h.i); });
   const out = new Map();
+  const rec = h => out.get(h.name)?.find(r => r.i === h.i);
   kept.forEach((h, k) => {
-    const prev = kept[k - 1] && kept[k - 1].sent === h.sent ? kept[k - 1] : null;
+    let prev = null;
+    for (let j = k - 1; j >= 0; j--) { const p = kept[j]; if (p.sent !== h.sent) break; if (!p.aside || h.aside) { prev = p; break; } }
     const s0 = Math.max(sents[h.sent][0], prev ? prev.end : 0, h.i - 120);
     const pre = F.slice(s0, h.i);
     // la marca d'origen ha d'anar just davant del nom («des de X», «exiliats de la ciutat de X»);
@@ -53,13 +60,18 @@ export function placeRoles(text, names) {
     let d = lastEnd(DEST_MARK, pre); if (d >= 0 && pre.length - d > (loc ? 110 : 55)) d = -1;
     let role = o < 0 && d < 0 ? null : o >= d ? 'from' : 'to', listOf = null;
     if (!role && prev) {
-      const glue = F.slice(prev.end, h.i);
-      const prevRec = out.get(prev.name)?.find(r => r.i === prev.i);
+      const raw = F.slice(prev.end, h.i), glue = noAsides(raw);
+      const prevRec = rec(prev);
       const preDe = /\b(?:de|des de|d'|del|dels|from)\s*(?:(?:el|la|els|les)\s+|l')?$/.test(F.slice(Math.max(0, prev.i - 12), prev.i));
-      if (/^\s*(?:\([^)]*\)\s*)?(?:a|al|als|fins\s+a|fins\s+al|cap\s+a|cap\s+al|to)\s+(?:(?:el|la|els|les)\s+|l')?$/.test(glue) && preDe) {
+      if (/^\s*(?:a|al|als|fins\s+a|fins\s+al|cap\s+a|cap\s+al|to)\s+(?:(?:el|la|els|les)\s+|l')?$/.test(glue) && preDe) {
         role = 'to';   // «de X a Y»
         if (prevRec) prevRec.role = 'from';
-      } else if (LIST_GLUE.test(glue) && prevRec?.role) { role = prevRec.role; listOf = prevRec.listOf ?? prevRec; }   // enumeració
+      } else if (h.aside && /^\s*\(\s*$/.test(raw) && prevRec?.role) {
+        role = prevRec.role; listOf = prevRec.listOf ?? prevRec;   // nom alternatiu entre parèntesis: «Tàrraco (Tarragona)»
+      } else if (prevRec?.role && (LIST_GLUE.test(glue) || (/^\s*(?:,|\bi\b|\bo\b|\by\b)/.test(glue) && glue.length < 120 && !ORIGIN_MARK.test(glue)))) {
+        role = prevRec.role; listOf = prevRec.listOf ?? prevRec;   // enumeració («al Caire, a Tàrraco…, i al llarg del Roine i el Rin»)
+      }
+      ORIGIN_MARK.lastIndex = 0;
     }
     if (!out.has(h.name)) out.set(h.name, []);
     out.get(h.name).push({ role, sent: h.sent, i: h.i, name: h.name, ...(listOf ? { listOf } : {}) });
@@ -79,6 +91,24 @@ export function arrowKindFor(text, sprite) {
   return 'migration';
 }
 
+// noms compostos que comencen amb un genèric: la part final és el lloc
+const GENERIC = /^(?:Imperi|Regne|Ducat|Comtat|Vescomtat|Marquesat|Principat|Califat|Emirat|Khaganat|Sultanat|Senyoria|República|Ruta|Camí|Vall|Riu|Mar|Golf|Serra|Muntanyes|Illa|Illes|Província|Diòcesi|Bisbat|Arquebisbat|Corona|Casa|Terres|Costa|Península)\b/u;
+// distància en graus de cercle màxim
+const gdeg = (a, b) => { const r = Math.PI / 180; const x = Math.sin((b[1] - a[1]) * r / 2) ** 2 + Math.cos(a[1] * r) * Math.cos(b[1] * r) * Math.sin((b[0] - a[0]) * r / 2) ** 2; return 2 * Math.asin(Math.min(1, Math.sqrt(x))) / r; };
+/** El punt és dins l'àmbit geogràfic de la història? (descarta homònims llunyans: «Temple» de Texas, «Augusta» dels EUA) */
+export function inReach(story, c) {
+  if (!Array.isArray(c)) return false;
+  const pts = (story.events || []).flatMap(e => (e.places || []).map(p => p.coord)).filter(Array.isArray);
+  if (pts.length < 2) return true;
+  return pts.some(p => gdeg(p, c) < 35);
+}
+
+/** Nomenclàtor local provant també l'article: «Caire» → «El Caire», «Haia» → «La Haia». */
+function lookupArt(n) {
+  for (const v of [n, 'El ' + n, 'La ' + n, "L'" + n, 'Els ' + n, 'Les ' + n]) { const r = localLookup(v); if (r?.coord) return r; }
+  return null;
+}
+
 // ---------- coordenades ----------
 const partsOf = n => [n, ...String(n).split(/\s*[\/,]\s*|\s+\(|\)/).map(x => x.trim()).filter(x => x.length > 2)];
 /**
@@ -91,7 +121,7 @@ export function geoCoord(story, n, known = null) {
     const k = fold(part);
     let c = known?.get(k);
     if (!c) for (const e of story.events || []) { const p = (e.places || []).find(p => Array.isArray(p.coord) && fold(p.name.split(',')[0]) === k); if (p) { c = p.coord; break; } }
-    c ||= story.geo?.[k] || localLookup(part)?.coord;
+    c ||= story.geo?.[k] || lookupArt(part)?.coord;
     if (Array.isArray(c)) return [...c];
   }
   return null;
@@ -110,10 +140,10 @@ export function unknownPlaceCandidates(story) {
     for (const m of bl.text.matchAll(re)) {
       const before = bl.text.slice(Math.max(0, m.index - 3), m.index);
       if (/[.!?:]\s*$/.test(before) || /^\s*$/.test(bl.text.slice(0, m.index))) continue;   // inici de frase
-      for (const cand of [m[1], ...m[1].split(/\s+|(?<=[ldLD])['’]/).filter(w => /^\p{Lu}/u.test(w) && w.length > 3)]) {
+      for (const cand of [m[1], ...(GENERIC.test(m[1]) ? m[1].split(/\s+|(?<=[ldLD])['’]/).slice(1).filter(w => /^\p{Lu}/u.test(w) && w.length > 3) : [])]) {
         const k = fold(cand);
         if (k.length < 4 || pn.has(k) || out.has(k) || k in (story.geo || {})) continue;
-        if (okPlace(localLookup(cand))) continue;
+        if (okPlace(lookupArt(cand))) continue;
         out.set(k, { name: cand });
       }
     }
@@ -148,13 +178,15 @@ export function textPlaces(story, text) {
     const tryName = c => {
       const cf = fold(c);
       if (cf.length < 3 || seen.has(cf) || skip.has(cf) || [...pnames].some(s => s.length > 3 && s.includes(cf) && cf.length > 4)) return false;
-      const v = localLookup(c);
+      const v = lookupArt(c);
       if (!okPlace(v) && !(story.geo?.[cf]) ) return false;
       seen.add(cf); found.push(c); return true;
     };
     if (tryName(cand)) continue;
     // «Imperi Sassànida de Pèrsia» → també «Pèrsia»; «Ducat de Borgonya» → «Borgonya»
-    if (/[\s'’]/.test(cand)) for (const w of cand.split(/\s+|(?<=[ldLD])['’]/).filter(w => /^\p{Lu}/u.test(w))) tryName(w);
+    // «Imperi Sassànida de Pèrsia» → «Pèrsia», «Ruta d'Aràbia» → «Aràbia»; però «Sant Pere de Rodes» no és Rodes
+    // ni «Temple de Jerusalem» és un lloc anomenat «Temple»: només es parteixen els noms que comencen amb un genèric
+    if (GENERIC.test(cand)) for (const w of cand.split(/\s+|(?<=[ldLD])['’]/).slice(1).filter(w => /^\p{Lu}/u.test(w))) tryName(w);
   }
   return found;
 }
@@ -262,16 +294,17 @@ export function fitxaFor(story, b) {
     if (!n || seen.has(fold(n)) || !inText(n, text)) return;
     // el mateix lloc amb dos noms («Tàrraco (Tarragona)») només compta una vegada
     const c = coordOf(n);
+    if (c && !inReach(story, c)) return;
     if (c && [city, ...names].some(m => m && near(coordOf(m), c, 0.12))) return;
     seen.add(fold(n)); names.push(n);
   };
-  (ev0?.connected || []).forEach(add);
+  (ev0?.connectedAI ?? ev0?.connected ?? []).forEach(add);
   evs.forEach(e => (e.places || []).forEach(p => add(p.name)));
   tPlaces.forEach(add);
   // pistes de direcció de les fletxes que ja hi havia (IA): origen → destí
-  const hints = evs.flatMap(e => (e.arrows || []).map(a => a.path?.length >= 2 ? [a.path[0], a.path[a.path.length - 1]] : null).filter(Boolean));
+  const hints = evs.flatMap(e => (e.arrowsAI ?? e.arrows ?? []).map(a => a.path?.length >= 2 ? [a.path[0], a.path[a.path.length - 1]] : null).filter(Boolean));
   // llocs que la IA ja havia vinculat (camp connected o fletxes existents)
-  const ai = new Set((ev0?.connected || []).flatMap(r => r.split(/\s*(?:->|→|<-|←)\s*/)).map(x => fold(x.split(',')[0].trim())).filter(Boolean));
+  const ai = new Set((ev0?.connectedAI ?? ev0?.connected ?? []).flatMap(r => r.split(/\s*(?:->|→|<-|←)\s*/)).map(x => fold(x.split(',')[0].trim())).filter(Boolean));
   for (const [a, c] of hints) for (const n of names) { const cn = coordOf(n); if (cn && (near(a, cn, 0.6) || near(c, cn, 0.6))) ai.add(fold(n)); }
   const conn = directConnections({ text, city, names: names.filter(n => fold(n) !== fold(city)), explicit, sprite: ev0?.sprite, coordOf, hints, ai });
   return { region, city, sprite: ev0?.sprite || '', who: who.join(', '), secondary: secondary.join(', '), year, conn: conn.join(', ') };
@@ -337,7 +370,11 @@ export function directConnections({ text, city, names, explicit = [], sprite, co
   const ptsAll = [city, ...names].map(n => ({ n, c: coordOf(n) })).filter(x => x.c);
   for (const h of hints) {
     const a = ptsAll.find(x => near(x.c, h[0], 0.6)), c = ptsAll.find(x => near(x.c, h[h.length - 1], 0.6));
-    if (a && c && a.n !== c.n && (fold(a.n) === fold(city) || fold(c.n) === fold(city) || (ai && ai.has(fold(a.n)) && ai.has(fold(c.n))))) push(a.n, c.n);
+    if (!a || !c || a.n === c.n) continue;
+    // un lloc que ja té fletxa segons el text no en rep cap altra de la IA
+    const linked = n => fold(n) !== fold(city) && out.some(x => x.split(' -> ').map(fold).includes(fold(n)));
+    if (linked(a.n) || linked(c.n)) continue;
+    if (fold(a.n) === fold(city) || fold(c.n) === fold(city) || (ai && ai.has(fold(a.n)) && ai.has(fold(c.n)))) push(a.n, c.n);
   }
   return out;
 }
@@ -370,7 +407,7 @@ export function resolveFitxa(story, f, b, ev0 = null) {
     else if ((m = raw.match(/^(?:->|→)\s*(.+)$/))) pairs.push([mainName, m[1].trim()]);
   }
   const kind = arrowKindFor(text, f.sprite);
-  const oldPaths = (story.events || []).filter(e => e.block === b).flatMap(e => (e.arrows || []).map(a => a.path).filter(p => p?.length >= 2));
+  const oldPaths = (story.events || []).filter(e => e.block === b).flatMap(e => (e.arrowsAI ?? e.arrows ?? []).map(a => a.path).filter(p => p?.length >= 2));
   const arrows = [];
   for (const [a, c] of pairs) {
     const ca = fold(a) === fold(mainName) ? main?.coord : coord(a);
@@ -465,6 +502,8 @@ export function applyFitxes(story) {
     }
     const realm = evs.flatMap(e => e.arrows || []).find(a => a.realm)?.realm;
     evs.forEach((ev, k) => {
+      // el que havia proposat la IA es guarda a part: la fitxa calculada no es realimenta amb el seu propi resultat
+      if (!ev.fitxa) { ev.connectedAI = ev.connected || []; ev.arrowsAI = (ev.arrows || []).map(a => ({ ...a })); }
       ev.fitxa = true;
       if (k === 0) {
         if (sc.places.length) ev.places = sc.places.map(p => ({ ...p }));
