@@ -120,9 +120,12 @@ export function visualQueries(ev) {
   // 1) la paraula clau de l'escena (personatge, temple, objecte o paratge); 2) les altres cerques; 3) títol i lloc
   const norm = v => (typeof v === 'string' ? { q: v } : v);
   const qs = [ev.keyword, ...(Array.isArray(ev.visuals) ? ev.visuals : [])].map(norm).filter(v => v?.q);
-  qs.push({ q: ev.title, type: 'esdeveniment' });
-  const pl = ev.places?.find(p => p.name);
-  if (pl) qs.push({ q: pl.name, type: 'lloc' });
+  // amb fitxa de paràgraf, només es busquen els seus personatges i llocs (res del títol ni d'altres temes)
+  if (!ev.fitxa) {
+    qs.push({ q: ev.title, type: 'esdeveniment' });
+    const pl = ev.places?.find(p => p.name);
+    if (pl) qs.push({ q: pl.name, type: 'lloc' });
+  }
   const seen = new Set();
   return qs.filter(v => !seen.has(v.q.toLowerCase()) && seen.add(v.q.toLowerCase()));
 }
@@ -163,10 +166,10 @@ export async function enrichStoryImages(story, { perEvent = 3, onProgress, signa
         }
         pick = c; break;
       }
-      if (pick) { used.add(pick.src); imgs.push({ ...pick, type: v.type || 'esdeveniment', title: v.label || pick.title }); }
+      if (pick) { used.add(pick.src); imgs.push({ ...pick, type: v.type || 'esdeveniment', title: v.label || pick.title, q: v.q }); }
     }
     // si encara en falten, una cerca general a Commons amb el títol
-    if (imgs.length < Math.min(2, perEvent) && !signal?.aborted) {
+    if (!ev.fitxa && imgs.length < Math.min(2, perEvent) && !signal?.aborted) {
       for (const c of await commonsSearch(ev.title, 3, signal)) {
         if (imgs.length >= Math.min(2, perEvent)) break;
         if (used.has(c.src) || (historicOnly && await isModern(c.file, signal))) continue;
