@@ -259,7 +259,7 @@ ui.onDocLoad = (d) => {
   const pos = t => (t / d.total * 100) + '%';
   $('#tl-events').innerHTML = d.story.events.map((e, i) => { const k = d.firstKeyOf(i); return k ? `<b data-i="${i}" data-year="${e.year}" style="left:${pos(d.timeAt(k[0], k[1]))}"></b>` : ''; }).join('');
   const chaps = d.story.doc.blocks.map((b, i) => ({ b, i })).filter(x => x.b.k === 'h' && CHAP_RE.test(x.b.text));
-  const step = Math.max(1, Math.ceil(chaps.length / 10));
+  const step = Math.max(1, Math.ceil(chaps.length / Math.max(3, Math.min(10, Math.floor(innerWidth / 80)))));
   $('#tl-ticks').innerHTML = chaps.filter((_, k) => k % step === 0).map(x => `<span class="chap" style="left:${pos(d.cum[x.i])}">${escapeHtml(chapLabel(x.b.text))}</span>`).join('');
 };
 function chapLabel(t) {
@@ -317,7 +317,8 @@ function setEra(x) {
 ui.onSubtitle = (text) => {
   const el = $('#subtitle');
   el.textContent = text || '';
-  el.hidden = !text || el.dataset.off !== '0'; // els subtítols estan desactivats per defecte (tecla «s»)
+  el.hidden = !text || el.dataset.off !== '0'; // els subtítols estan desactivats per defecte (tecla «s» o botó 💬)
+  document.body.classList.toggle('has-subs', !el.hidden);
 };
 ui.onChapter = (text) => {
   const el = $('#chapter');
@@ -343,6 +344,7 @@ ui.onContext = (y) => {
 // zona lliure del mapa: tot el que no tapen el visor, la targeta, els botons i la línia de temps
 ui.cameraPadding = () => {
   const W = innerWidth, H = innerHeight;
+  if (W <= 700 || H <= 500) return mobilePadding(W, H);
   if (W < 860) return { top: 90, bottom: 300, left: 30, right: 30 };
   const m = 36;   // marge perquè hi càpiguen etiquetes, figuretes i fletxes
   const ed = $('#editor').hidden ? 0 : Math.min(480, W * 0.92);
@@ -360,12 +362,30 @@ ui.cameraPadding = () => {
   return { top, bottom, left, right };
 };
 
+// mòbil: el mapa es veu entre les barres de dalt (i el visor, si n'hi ha) i la línia de temps
+function mobilePadding(W, H) {
+  const m = 18;
+  const bottomOf = el => (el && !el.hidden && el.getBoundingClientRect().height ? el.getBoundingClientRect().bottom : 0);
+  let top = Math.max(bottomOf(document.querySelector('.top-right')), bottomOf($('#edit-tools')), $('#card').hidden || director?.active ? 0 : bottomOf($('#card'))) + m;
+  const tl = document.querySelector('.tlbar');
+  const bottom = (tl ? H - tl.getBoundingClientRect().top : 90) + m;
+  let left = m, right = m + 44;
+  if (director?.active && !document.body.classList.contains('no-images')) {
+    const box = Viewer.maxBox();
+    if (W <= 700) top = Math.max(top, 96 + box.h + 8 + m);   // visor a dalt
+    else left = Math.max(left, 8 + box.w + m);                // visor a l'esquerra (horitzontal)
+  }
+  // si queda massa poc mapa, el visor es deixa tapar una mica
+  if (H - top - bottom < 160) top = Math.max(60, H - bottom - 160);
+  return { top, bottom, left, right };
+}
+
 // ---------- línia de temps ----------
 function buildTimeline(story) {
   const span = story.end - story.start;
   const pos = y => ((y - story.start) / span * 100) + '%';
   $('#tl-events').innerHTML = story.events.map((e, i) => `<b data-i="${i}" data-year="${e.year}" style="left:${pos(e.year)}"></b>`).join('');
-  const step = niceStep(span / 8);
+  const step = niceStep(span / Math.max(3, Math.min(8, Math.floor(innerWidth / 75))));
   let ticks = '';
   for (let y = Math.ceil(story.start / step) * step; y <= story.end; y += step) ticks += `<span style="left:${pos(y)}">${formatYear(y, story.lang)}</span>`;
   $('#tl-ticks').innerHTML = ticks;
@@ -376,8 +396,17 @@ function niceStep(x) {
   return 10 * p;
 }
 
+function toggleSubs() {
+  const el = $('#subtitle');
+  el.dataset.off = el.dataset.off === '0' ? '1' : '0';
+  el.hidden = el.dataset.off !== '0' || !el.textContent;
+  document.body.classList.toggle('has-subs', !el.hidden);
+  $('#btn-subs').classList.toggle('on', el.dataset.off === '0');
+}
+
 function wireControls() {
   $('#btn-play').onclick = () => ctl().toggle();
+  $('#btn-subs').onclick = () => toggleSubs();
   $('#btn-next').onclick = () => ctl().next();
   $('#btn-prev').onclick = () => ctl().prev();
   $('#btn-record').onclick = () => recordVideo();
@@ -686,7 +715,7 @@ function wireControls() {
     if (e.code === 'Space') { e.preventDefault(); ctl().toggle(); }
     else if (e.key === ']') ctl().next();
     else if (e.key === '[') ctl().prev();
-    else if (e.key === 's' && director.active) { const el = $('#subtitle'); el.dataset.off = el.dataset.off === '0' ? '1' : '0'; el.hidden = el.dataset.off !== '0' || !el.textContent; }
+    else if (e.key === 's' && director.active) toggleSubs();
     else if (e.key === '.' || e.key === '>') player.seek(player.t + (e.shiftKey ? 10 : 1));
     else if (e.key === ',' || e.key === '<') player.seek(player.t - (e.shiftKey ? 10 : 1));
     else if (e.key === 'Escape') { $('#settings').hidden = true; $('#lightbox').hidden = true; }
