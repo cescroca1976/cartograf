@@ -14,7 +14,7 @@ export class Viewer {
     this.img = el.querySelector('img');
     this.img.onerror = () => { if (this.current) { this.current.broken = true; this.next(true); } };
     this.img.onload = () => { this.good = this.current; this.fit(); };
-    this.pic.onclick = () => this.fullscreen();
+    this.pic.onclick = () => { if (!document.body.classList.contains('cinema')) this.fullscreen(); };
     addEventListener('resize', () => this.fit());
     el.querySelector('.viewer-full').onclick = e => { e.stopPropagation(); this.fullscreen(); };
     // mòbil: la imatge es pot fer petita perquè no tapi el mapa (es recorda)
@@ -83,6 +83,7 @@ export class Viewer {
     if (H <= 500 && mini) return { w: Math.round(W * 0.22), h: Math.round(H * 0.32) };
     // mòbil en horitzontal: a l'esquerra, entre les barres de dalt (≈96 px) i la línia de temps (≈90 px)
     if (H <= 500) return { w: Math.round(W * 0.42), h: Math.max(120, H - 96 - 96) };
+    if (document.body.classList.contains('cinema')) return { w: Math.min(860, Math.max(360, W * 0.4)), h: Math.max(200, H - 32) };
     return { w: Math.min(860, Math.max(360, W * 0.42)), h: Math.max(200, H - 16 - 140) };
   }
   minW() { return document.body.classList.contains('viewer-mini') ? 120 : (innerWidth <= 700 || innerHeight <= 500 ? 200 : 300); }

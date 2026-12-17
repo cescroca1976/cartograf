@@ -10,9 +10,16 @@ const cases = [
   ['Els mercaders anaven de Barcelona a Alexandria i de Gènova a Tunis.', 'Barcelona', ['Alexandria', 'Gènova', 'Tunis'], ['Barcelona -> Alexandria', 'Gènova -> Tunis']],
   ["Molts exiliats de Palestina es van establir al Caire, a Tàrraco (Tarragona), a la zona de Sant Pere de Rodes —on alguns arqueòlegs fins i tot han plantejat que s'hi troben arrels de l'art romànic anteriors a les de la Llombardia italiana— i, molt especialment, al llarg de les desembocadures i valls dels rius Roine i Rin, arribant fins a les terres del nord de la Gàl·lia.", 'Jerusalem', ['Palestina', 'Caire', 'Tarragona', 'Sant Pere de Rodes', 'Roine', 'Rin', 'Gàl·lia'], ['Palestina -> Caire', 'Palestina -> Tarragona', 'Palestina -> Sant Pere de Rodes', 'Palestina -> Roine', 'Palestina -> Rin', 'Palestina -> Gàl·lia']],
 ];
+// parelles que l'anàlisi (Gemini) ha donat al revés: el text mana
+const explicitCases = [
+  ['Una comunitat jueva va sortir de Jerusalem cap a Narbona, on es va establir.', 'Narbona', ['Jerusalem'], [['Narbona', 'Jerusalem']], ['Jerusalem -> Narbona']],
+  ['Els exiliats de Palestina es van establir a Occitània.', 'Occitània', ['Palestina'], [['Occitània', 'Palestina']], ['Palestina -> Occitània']],
+  ['Els mercaders anaven de Barcelona a Alexandria.', 'Barcelona', ['Alexandria'], [['Barcelona', 'Alexandria']], ['Barcelona -> Alexandria']],
+];
+for (const [text, city, names, explicit, want] of explicitCases) cases.push([text, city, names, want, explicit]);
 let fail = 0;
-for (const [text, city, names, want] of cases) {
-  const got = directConnections({ text, city, names, sprite: '' });
+for (const [text, city, names, want, explicit = []] of cases) {
+  const got = directConnections({ text, city, names, explicit, sprite: '' });
   const miss = want.filter(w => !got.includes(w));
   const rev = got.filter(g => want.includes(g.split(' -> ').reverse().join(' -> ')));
   if (miss.length || rev.length) { fail++; console.log('✗', city, '| volia', want, '| surt', got); } else console.log('✓', city, '|', got.join(' ; '));

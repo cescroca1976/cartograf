@@ -99,6 +99,67 @@ function parseWavBuffer(ab) {
  */
 function slicePcmByTexts(pcm, sampleRate, texts) {
   if (texts.length <= 1) return [pcm];
+  try {
+    const cuts = alignCutsToPauses(pcm, sampleRate, texts);
+    if (cuts) return texts.map((_, i) => pcm.subarray(cuts[i], cuts[i + 1]));
+  } catch (e) { console.warn('alignCutsToPauses', e); }
+  return slicePcmNearest(pcm, sampleRate, texts);
+}
+
+/**
+ * Talls entre frases alineats amb les pauses reals de l'àudio: es busquen tots els silencis (≥ 140 ms) i es tria,
+ * amb programació dinàmica, el conjunt de N−1 silencis en ordre que millor encaixa amb la llargada de cada frase
+ * (preferint els silencis llargs, que són els finals de frase). Així el desfasament no s'acumula al llarg d'un
+ * bloc de minuts i cada frase comença exactament on toca (les imatges i el mapa surten a la paraula justa).
+ */
+function alignCutsToPauses(pcm, sampleRate, texts) {
+  const N = texts.length, fr = Math.max(1, Math.floor(sampleRate * 0.02)), nF = Math.floor(pcm.length / fr);
+  if (nF < N * 10) return null;
+  const e = new Float32Array(nF);
+  for (let k = 0; k < nF; k++) { let a = 0; for (let j = k * fr, end = j + fr; j < end; j += 2) a += pcm[j] * pcm[j]; e[k] = a / (fr / 2); }
+  const sorted = Float32Array.from(e).sort();
+  const noise = sorted[Math.floor(nF * 0.08)], speech = sorted[Math.floor(nF * 0.6)];
+  const thr = noise + (speech - noise) * 0.06;
+  const cands = [];
+  for (let k = 0; k < nF;) {
+    if (e[k] > thr) { k++; continue; }
+    let j = k; while (j < nF && e[j] <= thr) j++;
+    if (j - k >= 7 && k > 0 && j < nF) cands.push({ pos: Math.floor((k + j) / 2) * fr, len: (j - k) * 0.02 });
+    k = j;
+  }
+  if (cands.length < N - 1) return null;
+  // cada frase dura més o menys el que li toca per la seva llargada (la veu no llegeix sempre igual de ràpid:
+  // es compara la durada de cada tros, no la posició absoluta, perquè el desfasament no s'acumuli)
+  const weights = texts.map(t => Math.max(10, t.length + 18)), totalW = weights.reduce((a, b) => a + b, 0);
+  const rate = pcm.length / totalW, C = cands.length, INF = 1e18;
+  const seg = (i, from, to) => { const r = (to - from) / (weights[i] * rate); if (r < 0.35 || r > 2.8) return INF; const d = Math.log(r) / 0.28; return d * d; };
+  const bonus = c => -1.6 * Math.log(1 + cands[c].len * 6);
+  let dp = new Float64Array(C).fill(INF);
+  const back = [];
+  for (let c = 0; c < C; c++) { const k = seg(0, 0, cands[c].pos); if (k < INF) dp[c] = k + bonus(c); }
+  for (let i = 1; i < N - 1; i++) {
+    const nd = new Float64Array(C).fill(INF), bk = new Int32Array(C).fill(-1);
+    for (let c = 0; c < C; c++) {
+      let best = INF, bi = -1;
+      for (let q = c - 1; q >= 0; q--) {
+        if (dp[q] >= INF) continue;
+        const k = seg(i, cands[q].pos, cands[c].pos);
+        if (k >= INF) { if (cands[c].pos - cands[q].pos > weights[i] * rate * 2.8) break; continue; }
+        if (dp[q] + k < best) { best = dp[q] + k; bi = q; }
+      }
+      if (bi >= 0) { nd[c] = best + bonus(c); bk[c] = bi; }
+    }
+    back.push(bk); dp = nd;
+  }
+  let end = -1, bestV = INF;
+  for (let c = 0; c < C; c++) { if (dp[c] >= INF) continue; const k = seg(N - 1, cands[c].pos, pcm.length); if (k < INF && dp[c] + k < bestV) { bestV = dp[c] + k; end = c; } }
+  if (end < 0) return null;
+  const pick = [end];
+  for (let i = back.length - 1; i >= 0; i--) { end = back[i][end]; if (end < 0) return null; pick.unshift(end); }
+  return [0, ...pick.map(c => cands[c].pos), pcm.length];
+}
+
+function slicePcmNearest(pcm, sampleRate, texts) {
   const weights = texts.map(t => Math.max(10, t.length + 18));
   const totalW = weights.reduce((a, b) => a + b, 0);
   const cuts = [0];

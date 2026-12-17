@@ -637,3 +637,14 @@ body:not(.doc) #btn-subs { display: none; }
   .tl-controls { gap: 4px; }
   .audio-pill { font-size: 10px; padding: 2px 6px; }
 }
+
+/* ---------- pantalla completa «de cinema»: només el mapa i les làmines (doble clic per tornar) ---------- */
+body.cinema .top-left, body.cinema .top-right, body.cinema #edit-tools, body.cinema .map-controls-right,
+body.cinema .tlbar, body.cinema #legend, body.cinema #subtitle, body.cinema #chapter, body.cinema #card,
+body.cinema #settings, body.cinema .maplibregl-ctrl-bottom-right, body.cinema .maplibregl-ctrl-bottom-left,
+body.cinema .viewer-full, body.cinema .viewer-minbtn, body.cinema #editor, body.cinema #text-ed, body.cinema #img-pick { display: none !important; }
+body.cinema .viewer { top: 16px; left: 16px; transform: none; cursor: default; }
+body.cinema .viewer-pic { cursor: default; }
+@media (max-width: 700px) {
+  body.cinema .viewer { top: calc(8px + var(--safe-t, 0px)); left: 50%; transform: translateX(-50%); }
+}
