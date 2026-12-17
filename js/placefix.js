@@ -10,29 +10,34 @@ const d3 = window.d3;
 const WATER = /\b(mar|mars|oce[àa]|oc[ée]ano?|golf|golfo|estret|estrecho|badia|bah[ií]a|canal|llac|lago|riu|r[ií]o|delta|costa|costes|cap|illa|illes|isla|islas|arxip[èe]lag|mediterrani|mediterr[áa]neo|atl[àá]ntic|adri[àa]tic|egeu|caspi|sea|ocean|gulf|strait|bay|lake|river|island|islands|coast|cape)\b/i;
 const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[’`´]/g, "'").trim();
 
-let polys = null;
-function landPolys() {
-  if (polys) return polys;
-  polys = [];
-  for (const f of geo.land?.features || []) {
-    const g = f.geometry; if (!g) continue;
-    const list = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
-    for (const coordinates of list) {
-      const feat = { type: 'Feature', geometry: { type: 'Polygon', coordinates } };
-      const [[w, s], [e, n]] = d3.geoBounds(feat);
-      polys.push({ feat, w, s, e, n });
-    }
-  }
-  return polys;
+// màscara de terra: el mapa de terra dibuixat una sola vegada en una graella de 0,1° (consulta instantània)
+const MW = 3600, MH = 1800;
+let mask = null;
+function landMask() {
+  if (mask) return mask;
+  const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(MW, MH) : Object.assign(document.createElement('canvas'), { width: MW, height: MH });
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  const proj = d3.geoEquirectangular().scale(MW / (2 * Math.PI)).translate([MW / 2, MH / 2]).precision(0.5);
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  d3.geoPath(proj, ctx)(geo.land);
+  ctx.fill();
+  const px = ctx.getImageData(0, 0, MW, MH).data;
+  mask = new Uint8Array(MW * MH);
+  for (let i = 0, j = 3; i < mask.length; i++, j += 4) mask[i] = px[j] > 60 ? 1 : 0;
+  return mask;
 }
-const inPoly = c => landPolys().some(p => (p.w <= p.e ? c[0] >= p.w && c[0] <= p.e : c[0] >= p.w || c[0] <= p.e) && c[1] >= p.s && c[1] <= p.n && d3.geoContains(p.feat, c));
+const cell = (lon, lat) => {
+  const x = Math.floor((((lon + 180) % 360) + 360) % 360 * 10), y = Math.floor((90 - lat) * 10);
+  return landMask()[Math.max(0, Math.min(MH - 1, y)) * MW + Math.max(0, Math.min(MW - 1, x))] === 1;
+};
 
 /** El punt és a terra (o a tocar de la costa, amb tol graus de marge)? Si no hi ha dades de terra, sí. */
 export function onLand(c, tol = 0.3) {
   if (!Array.isArray(c) || !Number.isFinite(c[0]) || !Number.isFinite(c[1]) || Math.abs(c[1]) > 90) return false;
   if (!geo.land?.features?.length) return true;
-  if (inPoly(c)) return true;
-  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]]) if (inPoly([c[0] + dx * tol, c[1] + dy * tol])) return true;
+  if (cell(c[0], c[1])) return true;
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]]) if (cell(c[0] + dx * tol, c[1] + dy * tol)) return true;
   return false;
 }
 
