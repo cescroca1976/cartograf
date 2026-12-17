@@ -321,7 +321,11 @@ export function directConnections({ text, city, names, explicit = [], sprite, co
   const mainRole = ROLE_OF(roles.get(city));
   const out = [], have = new Set();
   const push = (a, c) => { if (!a || !c || fold(a) === fold(c)) return; const k = fold(a) + '>' + fold(c); if (have.has(k) || have.has(fold(c) + '>' + fold(a))) return; have.add(k); out.push(`${a} -> ${c}`); };
-  explicit.forEach(([a, c]) => push(a, c));
+  // parelles que ja venien de l'anàlisi («A -> B»): si el text diu clarament el contrari («des de B», «cap a A»), mana el text
+  explicit.forEach(([a, c]) => {
+    const ra = ROLE_OF(roles.get(a)), rc = ROLE_OF(roles.get(c));
+    if ((ra === 'to' && rc !== 'to') || (rc === 'from' && ra !== 'from')) push(c, a); else push(a, c);
+  });
   const touched = new Set(explicit.flat().map(fold));
   // totes les mencions, en ordre: per encadenar els moviments (itineraris) dins del paràgraf
   const seq = [...roles.values()].flat().sort((a, b) => a.i - b.i);
@@ -390,6 +394,8 @@ export function resolveFitxa(story, f, b, ev0 = null) {
   const mainName = f.city || f.region || ev0?.places?.[0]?.name || '';
   const mainCoord = coord(f.city) || (f.city && ev0?.places?.[0]?.coord && fold(f.city) === fold(ev0.places[0].name.split(',')[0]) ? ev0.places[0].coord : null) || coord(f.region) || null;
   const main = mainCoord ? { name: mainName, coord: mainCoord } : null;
+  // la ciutat o paratge principal de la fitxa: la càmera hi pot baixar fins al nivell de ciutat
+  if (main && f.city && fold(mainName) === fold(f.city)) { const v = lookupArt(f.city); if (!v || (v.kind === 'place' && !v.sel)) main.kind = 'city'; }
   const places = main ? [main] : [];
   const addPlace = (name, c) => { if (!c || places.some(p => fold(p.name) === fold(name))) return; if (main && near(c, main.coord, 0.15)) return; places.push({ name, coord: c }); };
   // la regió de la fitxa també es marca al mapa (si no és el mateix lloc que el principal)

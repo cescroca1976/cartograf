@@ -40,6 +40,13 @@ const EXTRA = {
   'pirineus': [1.0, 42.65], 'pirineos': [1.0, 42.65], 'pyrenees': [1.0, 42.65], 'alps': [10.0, 46.3], 'alpes': [10.0, 46.3], 'estret de gibraltar': [-5.6, 35.95], 'estrecho de gibraltar': [-5.6, 35.95],
 };
 
+// de la llista d'exònims, els que són ciutats (la resta són regions, països, illes o serralades)
+const EXTRA_CITY = new RegExp('^(?:' + ['saragossa', 'zaragoza', 'lleida', 'lérida', 'girona', 'nàpols', 'nápoles', 'naples', 'palerm', 'palermo', 'còrdova', 'córdoba', 'cordoba',
+  'sevilla', 'seville', 'londres', 'lisboa', 'lisbon', 'roma', 'rome', 'atenes', 'atenas', 'athens', 'florència', 'florencia', 'florence', 'venècia', 'venecia', 'venice', 'gènova', 'génova', 'genoa',
+  'constantinoble', 'constantinopla', 'constantinople', 'bizanci', 'byzantium', 'alexandria', 'alejandría', 'jerusalem', 'jerusalén', 'cartago', 'carthage', 'tunis', 'túnez', 'alger', 'argel', 'algiers',
+  'el caire', 'el cairo', 'cairo', 'moscou', 'moscú', 'moscow', 'viena', 'vienna', 'brussel·les', 'bruselas', 'perpinyà', 'perpiñán', 'montpeller', 'montpellier', 'marsella', 'marseille',
+  'tolosa de llenguadoc', 'toulouse', 'aviny', 'avinyó', 'aviñón', 'avignon', 'samarcanda', 'bagdad', 'damasc', 'aquisgrà', 'magúncia', 'colònia', 'tours', 'narbona', 'carcassona', 'besiers', 'nimes'].join('|') + ')$');
+
 // Exònims → territori (selectors d'unitats)
 const TERR = {
   'sardenya|cerdeña|sardinia|sardaigne|sardegna': 'r:ITA:Sardegna', 'sicília|sicilia|sicily|sicile': 'r:ITA:Sicily', 'còrsega|córcega|corsica|corse': 'r:FRA:Corse',
@@ -85,7 +92,7 @@ function build() {
     if (u.n) put(u.n.replace(/ \(\d+\)$/, ''), { name: u.n.replace(/ \(\d+\)$/, ''), unit: u.id, kind: 'region', rank: 50, source: 'local' });
   }
   for (const r of regions.values()) put(r.name, { name: r.name, sel: r.sel, units: r.units, kind: 'region', rank: 40, source: 'local' });
-  for (const [k, c] of Object.entries(EXTRA)) put(k, { name: k[0].toUpperCase() + k.slice(1), coord: c, kind: 'place', rank: 0, source: 'local' });
+  for (const [k, c] of Object.entries(EXTRA)) put(k, { name: k[0].toUpperCase() + k.slice(1), coord: c, kind: EXTRA_CITY.test(k) ? 'place' : 'region', rank: 0, source: 'local' });
   for (const [ks, sel] of Object.entries(TERR)) for (const k of ks.split('|')) { const n = norm(k); const cur = index.get(n) || { name: k, kind: 'region', rank: 30 }; index.set(n, { ...cur, sel }); }
 }
 

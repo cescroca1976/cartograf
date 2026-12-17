@@ -125,6 +125,8 @@ export class Editor {
       cur = e.block;
     }
     story.doc = doc;
+    // paràgrafs no narratius (subtítols, peus d'imatge, crèdits, notes) que l'anàlisi ha marcat: la veu no els llegeix
+    for (const n of story.silent || []) { const bl = doc.blocks[n]; if (bl && bl.k !== 'h' && bl.text.length < 400) bl.skip = true; }
     return story;
   }
 

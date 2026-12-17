@@ -9,6 +9,7 @@ import { Narrator } from './narrator.js';
 import { Player } from './player.js';
 import { normalizeStory, formatYear, withEra, ARROW_KINDS } from './story.js';
 import { localLookup } from './analyzer/gazetteer.js';
+import { fixPlaces, onLand } from './placefix.js';
 import { fitxaFor, applyFitxes, imageFitsFitxa, missingPlaces, unknownPlaceCandidates, fold as foldName } from './fitxa.js';
 import { lookup as wdLookup } from './analyzer/wikidata.js';
 import { enrichStoryImages } from './analyzer/images.js';
@@ -62,6 +63,8 @@ async function boot() {
 export function loadStory(raw) {
   const story = normalizeStory(raw);
   if (story.doc?.blocks?.length) story.geo = { ...geoMem(), ...(story.geo || {}) };
+  // cap lloc de terra al mar (p. ex. Occitània amb la longitud girada, dins l'Atlàntic): es corregeix segons el context
+  try { const fx = fixPlaces(story); if (fx.length) console.info('Llocs corregits segons el context:', fx); } catch (e) { console.warn('fixPlaces', e); }
   bindFitxes(story);
   director.stop();
   narrator.storyTitle = story.title || '';
@@ -121,10 +124,11 @@ async function geocodeFitxes(story) {
     for (const part of [name, ...name.split(/\s*[\/,]\s*|\s+\(|\)/).map(x => x.trim()).filter(x => x.length > 2 && x !== name)]) {
       try {
         const r = await wdLookup(part, story.lang || 'ca');
-        const cands = [r?.coord, ...(r?.alts || []).map(a => a.coord)].filter(Array.isArray);
+        const cands = [r?.coord, ...(r?.alts || []).map(a => a.coord)].filter(c => Array.isArray(c) && onLand(c));
         coord = cands.sort((a, b) => dist(a) - dist(b))[0] || null;
       } catch { /* sense xarxa */ }
       coord ||= await wikiCoord(part, story.lang || 'ca') || await wikiCoord(part, 'en');
+      if (coord && !onLand(coord) && !/\b(mar|oce|golf|estret|badia|riu|llac|illa|illes)\b/i.test(part)) coord = null;
       if (coord) break;
     }
     story.geo[foldName(name)] = coord;   // null = buscat i no trobat (no es torna a buscar)
@@ -203,7 +207,7 @@ ui.onPlayState = (p) => $('#btn-play').classList.toggle('playing', p);
 const KIND_LABEL = { battle: 'Batalla', siege: 'Setge', naval: 'Flota', conquest: 'Conquesta', foundation: 'Fundació', crown: 'Poder', treaty: 'Pacte', religion: 'Religió',
   migration: 'Migració', trade: 'Comerç', death: 'Mort', marriage: 'Casament', culture: 'Cultura', embassy: 'Ambaixada', revolt: 'Revolta', monument: 'Monument' };
 
-ui.onEvent = (ev, i) => {
+ui.onEvent = (ev, i, { deferImages = false } = {}) => {
   const card = $('#card');
   document.querySelectorAll('.tl-events b').forEach(b => b.classList.toggle('cur', Number(b.dataset.i) === i));
   clearTimeout(ui._imgT);
@@ -220,13 +224,17 @@ ui.onEvent = (ev, i) => {
   $('#card-kind').textContent = KIND_LABEL[spriteFor(ev)] || '';
   $('#card-arrows').innerHTML = ev.arrows.map(a => `<span class="arrow-chip">➜ ${escapeHtml(a.label || ARROW_KINDS[a.kind]?.ca || a.kind)}</span>`).join('');
   $('#card-places').textContent = ev.places.map(p => p.name).join(' · ');
-  // imatges de l'esdeveniment: totes al visor, una rere l'altra
+  // imatges de l'esdeveniment: totes al visor, una rere l'altra (al documental, quan la veu diu la paraula de l'escena)
   viewer.drop('ev');
+  if (!deferImages) showEventImages(ev, i);
+};
+ui.onEventImages = (ev, i) => { if (currentActiveEvent() === ev) showEventImages(ev, i); };
+function showEventImages(ev, i) {
   // només les imatges que corresponen als personatges i llocs de la fitxa del paràgraf
   const fits = (ev.images || []).map((im, idx) => ({ im, idx })).filter(x => x.im?.src && imageFitsFitxa(x.im, ev));
   fits.slice(0, 4).forEach(({ im, idx }) => viewer.show({ ...im, kind: 'ev', ref: { ei: i, idx } }));
   if (!fits.length && ev.fitxa && ev.visuals?.length) fitxaImages(ev, i);
-};
+}
 
 // cerca (gratuïta, Wikimedia) d'imatges centrades en la fitxa per a una escena que no en té cap d'adequada
 const fitxaImgTried = new WeakSet();
@@ -344,6 +352,13 @@ ui.onContext = (y) => {
 // zona lliure del mapa: tot el que no tapen el visor, la targeta, els botons i la línia de temps
 ui.cameraPadding = () => {
   const W = innerWidth, H = innerHeight;
+  if (document.body.classList.contains('cinema')) {
+    // pantalla completa: tot el mapa és lliure menys la làmina de l'esquerra (o de dalt, al mòbil vertical)
+    const imagesOn = director?.active && !document.body.classList.contains('no-images');
+    const box = imagesOn ? Viewer.maxBox() : { w: 0, h: 0 }, m = W <= 700 ? 18 : 40;
+    if (W <= 700) return { top: (imagesOn ? 8 + box.h : 0) + m, bottom: m, left: m, right: m };
+    return { top: m, bottom: m, left: (imagesOn ? 16 + box.w : 0) + m, right: m };
+  }
   if (W <= 700 || H <= 500) return mobilePadding(W, H);
   if (W < 860) return { top: 90, bottom: 300, left: 30, right: 30 };
   const m = 36;   // marge perquè hi càpiguen etiquetes, figuretes i fletxes
@@ -433,6 +448,30 @@ function wireControls() {
     e.currentTarget.classList.toggle('on', on);
     hmap.map.easeTo({ pitch: on ? 50 : 0, duration: 800 });
   };
+  // pantalla completa «de cinema»: només el mapa i les làmines de l'esquerra; doble clic per tornar als botons
+  const setCinema = on => {
+    if (on === document.body.classList.contains('cinema')) return;
+    document.body.classList.toggle('cinema', on);
+    $('#settings').hidden = true;
+    if (on) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+      hmap.map.doubleClickZoom.disable();
+      toast('Doble clic a la pantalla per tornar als botons', 2600);
+    } else {
+      if (document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {});
+      hmap.map.doubleClickZoom.enable();
+    }
+    setTimeout(() => {
+      viewer.fit(); dispatchEvent(new Event('cartograf:layout'));
+      // es torna a enquadrar l'escena actual amb el nou espai lliure
+      const ev = currentActiveEvent(), cam = ev && player.cameraFor(ev, []);
+      if (cam && !hmap.map.isMoving()) hmap.map.easeTo({ center: cam.center, zoom: cam.zoom, padding: cam.padding, pitch: cam.pitch, duration: 800 });
+    }, 300);
+  };
+  $('#btn-cinema').onclick = e => { e.stopPropagation(); setCinema(true); };
+  addEventListener('dblclick', e => { if (document.body.classList.contains('cinema')) { e.preventDefault(); e.stopPropagation(); setCinema(false); } }, true);
+  document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('cinema')) setCinema(false); });
+  addEventListener('keydown', e => { if (e.key === 'f' && !e.target.closest('input, textarea, select')) setCinema(!document.body.classList.contains('cinema')); });
   wireEdits();
   $('#chk-globe').onchange = e => hmap.setGlobe(e.target.checked);
   $('#chk-context').onchange = e => player.setContextVisible(e.target.checked);
