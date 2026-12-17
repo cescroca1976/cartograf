@@ -48,7 +48,9 @@ export class HistoryMap {
       center: [8, 40], zoom: 3.6, pitch: 0,
       maxPitch: 75,
       attributionControl: false,
-      canvasContextAttributes: { preserveDrawingBuffer: true, antialias: true },
+      canvasContextAttributes: { preserveDrawingBuffer: true, antialias: !window.CARTOGRAF_TV },
+      // a l'app de televisió (Chromecast) es dibuixa a resolució 1:1 perquè el xip gràfic és modest
+      ...(window.CARTOGRAF_TV ? { pixelRatio: 1, maxTileCacheSize: 120 } : {}),
       fadeDuration: 0,
     });
     this.map.addControl(new maplibregl.AttributionControl({
