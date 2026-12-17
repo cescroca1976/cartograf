@@ -22,8 +22,67 @@ export function initCloud(c) {
   window.addEventListener('cartograf:gemini-model', e => { if (cloud.connected() && e.detail) cloud.saveSettings({ geminiModel: e.detail }).catch(err => console.warn(err)); });
   window.addEventListener('cartograf:gemini-key', e => { if (cloud.connected() && e.detail) cloud.saveSettings({ geminiKey: e.detail }).catch(err => console.warn(err)); });
   if (cloud.connected()) syncSettings();
-  window.cartografCloud = { saveCurrent, autoSave, pickFiles: o => cloud.pickFiles(o).finally(refreshBtn), openPanel: () => { panel.hidden = false; render(); } };
+  window.cartografCloud = {
+    saveCurrent, autoSave, findSavedStory,
+    connected: cloud.connected,
+    loadAudioBundle: cloud.loadAudioBundle,
+    saveAudioBundle: cloud.saveAudioBundle,
+    pickFiles: o => cloud.pickFiles(o).finally(refreshBtn),
+    openPanel: () => { panel.hidden = false; render(); },
+  };
   return { openFromDrive, autoSave, saveCurrent };
+}
+
+/** Busca a Google Drive (carpeta «Cartògraf») una història ja desada que coincideixi amb el nom del fitxer o el títol. */
+async function findSavedStory(fileName = '', firstLine = '', onProgress = () => {}) {
+  if (!cloud.configured() || !cloud.connected()) return null;
+  try {
+    const norm = s => String(s || '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/\.(docx|odt|txt|md|pdf|cartograf\.json|json)$/i, '')
+      .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const stop = new Set(['el','la','els','les','del','dels','de','amb','per','una','uns','unes','que','com','vers','edicio','divulgativa','documental','historia','llibre','versio','final','copia']);
+    const words = s => norm(s).split(' ').filter(w => w.length >= 3 && !stop.has(w));
+
+    const targetFile = norm(fileName);
+    const targetTitle = norm(firstLine).slice(0, 100);
+    const targetWords = new Set([...words(fileName), ...words(firstLine.slice(0, 120))]);
+    if (!targetFile && !targetTitle) return null;
+
+    const files = await cloud.listStories();
+    if (!files.length) return null;
+
+    // 1. Coincidència directa o per subcadena
+    let match = files.find(f => {
+      const fn = norm(f.name);
+      if (!fn) return false;
+      return (targetFile && (fn === targetFile || fn.includes(targetFile) || targetFile.includes(fn)))
+        || (targetTitle && targetTitle.length >= 6 && (fn === targetTitle || fn.includes(targetTitle) || targetTitle.includes(fn)));
+    });
+
+    // 2. Coincidència intel·ligent per paraules clau compartides (p. ex. si el títol de Gemini és més curt que el nom del .docx)
+    if (!match && targetWords.size >= 2) {
+      let bestScore = 0;
+      for (const f of files) {
+        const fw = words(f.name);
+        if (!fw.length) continue;
+        const shared = fw.filter(w => targetWords.has(w)).length;
+        const ratio = shared / Math.min(fw.length, targetWords.size);
+        if (shared >= 2 && ratio >= 0.45 && (shared * 10 + ratio) > bestScore) {
+          bestScore = shared * 10 + ratio;
+          match = f;
+        }
+      }
+    }
+
+    if (!match) return null;
+    currentId = match.id;
+    onProgress(`Recuperant «${match.name.replace(/\.cartograf\.json$/, '')}» de Google Drive…`);
+    return await cloud.openStory(match.id, { onProgress });
+  } catch (e) {
+    console.warn('findSavedStory error:', e);
+    return null;
+  }
 }
 
 /** Després d'iniciar sessió: si aquest navegador no té la clau de Gemini, l'agafa del Drive; si en té i el Drive no, la hi desa. */
@@ -33,6 +92,7 @@ async function syncSettings() {
     const local = getKey();
     if (!local && data.geminiKey) {
       localStorage.setItem('gemini-key', data.geminiKey);
+      window.dispatchEvent(new CustomEvent('cartograf:gemini-key', { detail: data.geminiKey }));
       if (document.querySelector('#ed-gkeynew')) window.app?.editor?.renderPane?.();   // l'editor passa a «clau desada»
       ctx.toast('✓ Clau de Gemini carregada del teu Google Drive.', 5000);
     } else if (local && data.geminiKey !== local) await cloud.saveSettings({ geminiKey: local });
@@ -44,6 +104,13 @@ async function syncSettings() {
       if (sel && ![...sel.options].some(o => o.value === data.geminiModel)) sel.add(new Option(data.geminiModel, data.geminiModel));
       if (sel) sel.value = data.geminiModel;
     } else if (lm && !data.geminiModel) await cloud.saveSettings({ geminiModel: lm });
+    // Google Custom Search (Imatges): sincronitza clau API i cx amb Google Drive
+    const cseKey = localStorage.getItem('google-cse-key') || '';
+    const cseCx = localStorage.getItem('google-cse-cx') || '';
+    if (!cseKey && data.googleCseKey) localStorage.setItem('google-cse-key', data.googleCseKey);
+    else if (cseKey && data.googleCseKey !== cseKey) await cloud.saveSettings({ googleCseKey: cseKey });
+    if (!cseCx && data.googleCseCx) localStorage.setItem('google-cse-cx', data.googleCseCx);
+    else if (cseCx && data.googleCseCx !== cseCx) await cloud.saveSettings({ googleCseCx: cseCx });
   } catch (e) { console.warn('No s\'ha pogut llegir la configuració de Drive', e); }
 }
 async function afterSignIn() { refreshBtn(); await syncSettings(); }
@@ -79,6 +146,10 @@ function render() {
         <input type="text" id="gd-cid" placeholder="…apps.googleusercontent.com" value="${esc(cid)}"></label>
       <label>Clau de navegador per triar fitxers del Drive (opcional)
         <input type="text" id="gd-apikey" placeholder="AIza…" value="${esc(localStorage.getItem('gd-api-key') || '')}"></label>
+      <label>Google Imatges (Custom Search) · Clau API
+        <input type="text" id="gd-cse-key" placeholder="AIza…" value="${esc(localStorage.getItem('google-cse-key') || '')}"></label>
+      <label>Google Imatges (Custom Search) · ID del motor (cx)
+        <input type="text" id="gd-cse-cx" placeholder="ex: 81a2b3c4d5e6f4789" value="${esc(localStorage.getItem('google-cse-cx') || '')}"></label>
       <label class="row"><input type="checkbox" id="gd-vid" ${localStorage.getItem('gd-video') !== '0' ? 'checked' : ''}> Puja els vídeos gravats a Drive</label>
     </details>
     <p class="hint">Cada persona entra amb el seu compte de Google i desa al seu Drive. <a href="privacitat.html" target="_blank">Privacitat</a> · <a href="sobre.html" target="_blank">Sobre Cartògraf</a></p>`;
@@ -100,6 +171,8 @@ function render() {
   panel.querySelector('#gd-acc').onchange = e => { cloud.setAccount(e.target.value); render(); };
   panel.querySelector('#gd-cid').onchange = e => { localStorage.setItem('gd-client-id', e.target.value.trim()); cloud.signOut(); refreshBtn(); render(); };
   panel.querySelector('#gd-apikey').onchange = e => { const v = e.target.value.trim(); v ? localStorage.setItem('gd-api-key', v) : localStorage.removeItem('gd-api-key'); };
+  panel.querySelector('#gd-cse-key').onchange = e => { const v = e.target.value.trim(); v ? localStorage.setItem('google-cse-key', v) : localStorage.removeItem('google-cse-key'); if (cloud.connected()) cloud.saveSettings({ googleCseKey: v }).catch(() => {}); };
+  panel.querySelector('#gd-cse-cx').onchange = e => { const v = e.target.value.trim(); v ? localStorage.setItem('google-cse-cx', v) : localStorage.removeItem('google-cse-cx'); if (cloud.connected()) cloud.saveSettings({ googleCseCx: v }).catch(() => {}); };
   panel.querySelector('#gd-vid').onchange = e => localStorage.setItem('gd-video', e.target.checked ? '1' : '0');
 }
 

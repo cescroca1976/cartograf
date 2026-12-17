@@ -38,18 +38,32 @@ async function commons(search, limit = 30) {
   }).filter(Boolean);
 }
 
-/** Text de cerca per a l'element del visor. */
+/** Text de cerca per a l'element del visor: extret directament del TEXT del document/escena (mai del títol d'una imatge errònia). */
 export function subjectOf(it, story) {
   if (!it) return '';
-  if (it.kind === 'person') { const p = story?.people?.find(x => x.id === it.ref?.id); return p?.wiki || p?.name || it.title || ''; }
-  if (it.kind === 'ev') {
-    const ev = story?.events?.[it.ref?.ei];
-    const t = it.capText?.title || it.title || '';
-    return (t && !/^[A-Z]?\d{4,}|\.(jpe?g|png)$/i.test(t) ? t : ev?.title || '').replace(/\s*\(.*?\)\s*/g, ' ').trim();
+  if (it.kind === 'person') {
+    const p = story?.people?.find(x => x.id === it.ref?.id);
+    return (p?.name || it.title || '').trim();
   }
-  // làmina del document: el títol curt del peu o l'escena del moment
+  const dir = window.app?.director;
+  const ev = it.kind === 'ev'
+    ? story?.events?.[it.ref?.ei]
+    : (dir?.active && dir.lastEvent != null ? story?.events?.[dir.lastEvent] : null);
+  const blockIdx = ev?.block ?? (dir?.active ? dir.bi : null);
+  const blockText = (blockIdx != null ? story?.doc?.blocks?.[blockIdx]?.text : '') || ev?.text || '';
+
+  // 1. Noms propis / conceptes principals literals del paràgraf del text que està sonant ara
+  if (blockText) {
+    const used = new Set();
+    const fromText = contextWordsFromText(blockText, used, 3);
+    if (fromText.length) return fromText.join(' ');
+  }
+  // 2. Si el paràgraf no té noms propis, el títol de l'esdeveniment o el lloc del text
+  if (ev?.title) return ev.title.replace(/\s*\(.*?\)\s*/g, ' ').trim();
+  if (ev?.places?.[0]?.name) return ev.places[0].name.replace(/\s*\(.*?\)\s*/g, ' ').trim();
+  // 3. Làmina del document: el seu peu original del document
   const c = (it.caption || it.title || '').replace(/^L[àa]mina\s+[IVXLC\d]+\.?\s*/i, '');
-  return c.split(/[.:;]/)[0].slice(0, 80);
+  return c.split(/[.:;]/)[0].slice(0, 80).trim();
 }
 
 // paraules clau: les que han d'aparèixer al títol o a la descripció de cada proposta
@@ -121,18 +135,229 @@ async function artic(q, limit = 25) {
   });
 }
 
-/** Cerca general (per veu o escrita): Openverse + Art Institute of Chicago + Wikimedia, barrejades, fins a n. */
-export async function searchWeb(q, n = 50, onPartial) {
-  const lists = [[], [], []];
+// Google Custom Search JSON API (oficial, 100 cerques gratuïtes/dia amb clau pròpia + motor cx)
+export function googleCseConfig() {
+  const rawKey = (localStorage.getItem('google-cse-key') || '').trim().replace(/^["']|["']$/g, '');
+  let rawCx = (localStorage.getItem('google-cse-cx') || '').trim().replace(/^["']|["']$/g, '');
+  // Si l'usuari ha enganxat l'URL o l'script sencer de Google CSE, n'extraiem només l'ID cx
+  const m = rawCx.match(/(?:[?&]cx=|cx=)([a-zA-Z0-9:_-]+)/);
+  if (m) rawCx = m[1];
+  return { key: rawKey, cx: rawCx };
+}
+export const hasGoogleCse = () => { const c = googleCseConfig(); return !!(c.key && c.cx); };
+
+async function googleImages(q, pages = 2) {
+  const { key, cx } = googleCseConfig();
+  if (!key || !cx) return [];
+  const cleanQ = String(q || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!cleanQ) return [];
+  const out = [];
+  for (let p = 0; p < pages; p++) {
+    const start = 1 + p * 10;
+    const u = `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(key)}&cx=${encodeURIComponent(cx)}&searchType=image&num=10&start=${start}&q=${encodeURIComponent(cleanQ)}`;
+    const r = await fetch(u);
+    if (!r.ok) {
+      if (p > 0 && out.length) break; // Si la pàgina 1 ja ha funcionat, retorna els resultats obtinguts
+      let msg = 'HTTP ' + r.status;
+      try { msg = (await r.json()).error?.message || msg; } catch { /* res */ }
+      if (/invalid argument/i.test(msg)) {
+        msg += ' — Comprova a programmablesearchengine.google.com que «Cerca d\'imatges» i «Cerca a tot el web» estiguin activades i que l\'ID del motor (cx) sigui correcte.';
+      }
+      throw new Error('Google Custom Search: ' + msg);
+    }
+    const j = await r.json();
+    for (const it of j.items || []) {
+      if (!it.link) continue;
+      const thumb = it.image?.thumbnailLink || it.link;
+      out.push({
+        file: 'gse:' + it.link.slice(-40),
+        src: thumb,
+        full: it.link,
+        crop: [it.link, thumb].filter(Boolean),
+        title: (it.title || cleanQ).slice(0, 100),
+        credit: [it.displayLink, 'Google Imatges'].filter(Boolean).join(' · '),
+        meta: { artwork: false, title: (it.title || '').slice(0, 100), artist: '', date: '', museum: it.displayLink || '', desc: (it.snippet || '').slice(0, 200) },
+      });
+    }
+    if (!j.items?.length || j.items.length < 10) break;
+  }
+  return out;
+}
+
+/** Cerca directa a l'API oficial de Google Custom Search (Imatges) amb context històric. */
+export async function searchGoogleImages(q, n = 20, onPartial, story = null, useContext = true) {
+  const ctx = enrichQueryWithContext(q, story, useContext);
+  const res = await googleImages(ctx.googleQuery || q, Math.min(3, Math.ceil(n / 10)));
+  onPartial?.(res.slice(0, n));
+  return res.slice(0, n);
+}
+
+// Metropolitan Museum of Art (The Met): 400.000+ obres d'art en alta resolució (gratuït, sense clau)
+async function metMuseum(q, limit = 14) {
+  const j = await get(`https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&q=${encodeURIComponent(q)}`);
+  const ids = (j?.objectIDs || []).slice(0, limit);
+  if (!ids.length) return [];
+  const objs = await Promise.all(ids.map(id => get(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`)));
+  return objs.filter(o => o?.primaryImageSmall || o?.primaryImage).map(o => ({
+    file: 'met:' + o.objectID,
+    src: o.primaryImageSmall || o.primaryImage,
+    full: o.primaryImage || o.primaryImageSmall,
+    crop: [o.primaryImage, o.primaryImageSmall].filter(Boolean),
+    title: (o.title || q).slice(0, 100),
+    credit: [o.artistDisplayName, o.objectDate, 'The Met'].filter(Boolean).join(' · '),
+    meta: { artwork: true, title: (o.title || '').slice(0, 100), artist: o.artistDisplayName || '', date: o.objectDate || '', museum: 'Metropolitan Museum of Art', desc: o.medium || '' },
+  }));
+}
+
+/** Extreu termes històrics / noms propis rellevants d'un fragment de text (sense repetir els de `used`). */
+function contextWordsFromText(txt, used, max = 3) {
+  if (!txt) return [];
+  const out = [];
+  // Prioritza noms propis (majúscules) i topònims/conceptes del paràgraf actual
+  const re = /\p{Lu}[\p{L}·'’-]{2,}(?:\s+(?:de |del |d'|la |el |les |els )?\p{Lu}[\p{L}·'’-]{2,})*/gu;
+  for (const m of String(txt).matchAll(re)) {
+    const phrase = m[0].trim();
+    const toks = keyTokens(phrase);
+    if (!toks.length || toks.every(t => used.has(stem(t)))) continue;
+    toks.forEach(t => used.add(stem(t)));
+    out.push(phrase);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Enriqueix una cerca (p. ex. «Atila») amb el context real del text/escena del documental. */
+export function enrichQueryWithContext(q, story, useContext = true) {
+  const s = story || window.app?.player?.story || null;
+  const qClean = String(q || '').trim();
+  const qf = fold(qClean);
+  const qToks = keyTokens(qClean);
+  const used = new Set(qToks.map(stem));
+
+  // 1. Si coincideix amb algun personatge de la història, aprofita el seu nom de Wikipedia i rol
+  let matchedPerson = null;
+  if (s?.people?.length && qToks.length) {
+    matchedPerson = s.people.find(p => {
+      const names = [p.name, p.wiki, ...(p.aliases || [])].filter(Boolean).map(fold);
+      return names.some(nm => nm === qf || qToks.every(t => nm.includes(stem(t))) || (nm.length >= 4 && qf.includes(nm)));
+    }) || null;
+  }
+
+  if (!useContext) {
+    return {
+      person: matchedPerson,
+      artQuery: `${qClean} ${ARTSY}`.trim(),
+      webQuery: qClean,
+      googleQuery: qClean,
+      strictKeys: keyTokens(qClean),
+    };
+  }
+
+  const baseQuery = matchedPerson?.wiki && !qf.includes(fold(matchedPerson.wiki))
+    ? `${qClean} ${matchedPerson.wiki}${matchedPerson.role ? ' ' + matchedPerson.role.split(/[,.]/)[0] : ''}`
+    : (matchedPerson?.role && !qf.includes(fold(matchedPerson.role.split(/[,.]/)[0]))
+      ? `${qClean} ${matchedPerson.role.split(/[,.]/)[0]}`
+      : qClean);
+  keyTokens(baseQuery).forEach(t => used.add(stem(t)));
+
+  // 2. Context del paràgraf/escena actual + títol de la història + època
+  const dir = window.app?.director;
+  const pl = window.app?.player;
+  const ev = dir?.active && dir.lastEvent != null
+    ? s?.events?.[dir.lastEvent]
+    : (pl?.lastShown >= 0 ? s?.events?.[pl.lastShown] : null);
+  const curBlockText = dir?.active ? (s?.doc?.blocks?.[dir.bi]?.text || '') : (ev?.text || '');
+
+  const ctxParts = [];
+  // Llocs de l'escena actual
+  for (const place of ev?.places || []) {
+    const nm = String(place?.name || '').replace(/\s*\(.*\)$/, '').trim();
+    const toks = keyTokens(nm);
+    if (nm && toks.length && !toks.every(t => used.has(stem(t)))) {
+      toks.forEach(t => used.add(stem(t)));
+      ctxParts.push(nm);
+      if (ctxParts.length >= 1) break;
+    }
+  }
+  // Noms propis / context del paràgraf actual i del títol de la història
+  if (ctxParts.length < 2) {
+    ctxParts.push(...contextWordsFromText(curBlockText, used, 2 - ctxParts.length));
+  }
+  if (ctxParts.length < 2 && s?.title) {
+    ctxParts.push(...contextWordsFromText(s.title, used, 2 - ctxParts.length));
+  }
+  // Època/any si és històric
+  const evYear = ev?.year ?? s?.start;
+  if (typeof evYear === 'number' && Number.isFinite(evYear) && Math.abs(evYear) < 1950) {
+    const century = evYear < 0 ? 'antiguitat' : evYear < 1500 ? 'edat mitjana' : 'història';
+    if (!used.has(stem(century))) ctxParts.push(century);
+  }
+
+  const extra = ctxParts.slice(0, 3).join(' ');
+  const googleQuery = `${baseQuery}${extra ? ' ' + extra : ''}`.replace(/\s+/g, ' ').trim();
+  return {
+    person: matchedPerson,
+    artQuery: `${matchedPerson?.wiki || qClean} ${ARTSY}`.trim(),
+    webQuery: googleQuery,
+    googleQuery,
+    strictKeys: keyTokens(matchedPerson ? `${qClean} ${matchedPerson.wiki || ''} ${matchedPerson.name || ''}` : qClean),
+  };
+}
+
+/** Retorna la cerca final amb context del text que s'enviarà a Google Imatges / Tot internet. */
+export function buildContextualQuery(q, story, useContext = true) {
+  return enrichQueryWithContext(q, story, useContext).googleQuery;
+}
+
+/** Cerca general (per veu o escrita) enriquida amb el context de la història:
+ *  prioritza Wikidata (P180), Wikimedia Commons (obres històriques), Art Institute of Chicago i Openverse. */
+export async function searchWeb(q, n = 50, onPartial, story = null, useContext = true) {
+  const ctx = enrichQueryWithContext(q, story, useContext);
+  const lists = [[], [], [], [], [], []];
   const merge = () => {
     const out = [], seen = new Set();
-    for (let i = 0; out.length < n && i < 60; i++) for (const l of lists) { const c = l[i]; if (c && !seen.has(c.src)) { seen.add(c.src); out.push(c); } }
+    for (let i = 0; out.length < n && i < 60; i++) {
+      for (const l of lists) {
+        const c = l[i];
+        if (c && !seen.has(c.src)) { seen.add(c.src); out.push(c); }
+      }
+    }
     return out.slice(0, n);
   };
-  await Promise.all([
-    openverse(q).then(l => { lists[0] = l; onPartial?.(merge()); }),
-    artic(q).then(l => { lists[1] = l; onPartial?.(merge()); }),
-    commons(q, 40).then(l => { lists[2] = l; onPartial?.(merge()); }),
-  ].map(p => p.catch(() => {})));
+
+  const tasks = [
+    // 0: Google Custom Search API (si l'usuari l'ha configurat a ☁ Drive → Configuració)
+    hasGoogleCse() ? googleImages(ctx.webQuery, 1).then(l => { lists[0] = l; onPartial?.(merge()); }) : Promise.resolve(),
+    // 1: Wikidata «representa» (P180) — precisió màxima per a personatges històrics com Àtila
+    (async () => {
+      const qid = await qidOf(ctx.person || { name: q, wiki: ctx.person?.wiki });
+      if (qid) {
+        lists[1] = await commons(`haswbstatement:P180=${qid}`, 40);
+        onPartial?.(merge());
+      }
+    })(),
+    // 2: Wikimedia Commons amb filtre artístic/històric + context
+    commons(ctx.artQuery, 40).then(l => {
+      lists[2] = l.filter(c => hasKey(ctx.strictKeys, c.file + ' ' + c.title + ' ' + (c.desc || '')));
+      onPartial?.(merge());
+    }),
+    // 3: Metropolitan Museum of Art (The Met)
+    metMuseum(ctx.person?.wiki || q, 14).then(l => {
+      lists[3] = l;
+      onPartial?.(merge());
+    }),
+    // 4: Art Institute of Chicago (obres d'art reals)
+    artic(ctx.person?.wiki || q, 25).then(l => {
+      lists[4] = l;
+      onPartial?.(merge());
+    }),
+    // 5: Openverse (Flickr, Smithsonian, Rijksmuseum, Europeana…) amb context històric
+    openverse(ctx.webQuery, 2).then(l => {
+      lists[5] = l.filter(c => hasKey(ctx.strictKeys, c.title + ' ' + (c.credit || '')));
+      onPartial?.(merge());
+    }),
+  ];
+
+  await Promise.all(tasks.map(p => p.catch(() => {})));
   return merge();
 }

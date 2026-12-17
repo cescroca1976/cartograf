@@ -55,11 +55,14 @@ export function speechText(text = '', lang = 'ca') {
   const l = L[lang];
   if (!l) return text;
   const D = l.d;
-  const BC = String.raw`(?:a\.?\s?C\.?|aC|BC|BCE|a\.n\.e\.)(?![\p{L}])`;
-  const AD = String.raw`(?:d\.?\s?C\.?|dC|AD|CE)(?![\p{L}])`;
+  const BC = String.raw`(?:a\.?\s*(?:de\s+)?C\.?|aC|BC|BCE|a\.?\s*n\.?\s*e\.?)(?![\p{L}])`;
+  const AD = String.raw`(?:d\.?\s*(?:de\s+)?C\.?|dC|AD|CE|d\.?\s*n\.?\s*e\.?)(?![\p{L}])`;
   let s = text;
-  // segles: "segle XIII", "s. XIII", "siglo XIII", "XIIIth century"
-  s = s.replace(/\b(segle|siglo|s\.)\s+([IVXLC]+)\b/g, (m, w, r) => `${D.century} ${l.w(roman(r))}`);
+  // segles: "segle XIII", "s. XIII", "siglo XIII", "segles IV-V"
+  s = s.replace(/\b(segles?|siglos?|s\.)\s+([IVXLC]+)(?:\s*[–—-]\s*([IVXLC]+))?\b/gi, (m, w, r1, r2) => {
+    const base = /s$/i.test(w) ? (lang === 'ca' ? 'segles' : lang === 'es' ? 'siglos' : 'centuries') : D.century;
+    return r2 ? `${base} ${l.w(roman(r1))} a ${l.w(roman(r2))}` : `${base} ${l.w(roman(r1))}`;
+  });
   // ordinals dels reis i papes: "Jaume I", "Pere III", "Alfons V" (nom en majúscula + romà)
   s = s.replace(/\b(\p{Lu}[\p{Ll}·'-]+)\s+([IVX]{1,5})\b(?!\.\s?C)/gu, (m, name, r) => {
     const n = roman(r);
@@ -67,17 +70,20 @@ export function speechText(text = '', lang = 'ca') {
     return n > 0 && n < D.ord.length ? `${name} ${D.ord[n]}` : m;
   });
   // intervals: 1148–1149, 1148-49
-  s = s.replace(new RegExp(String.raw`(\b(?:entre|between|from|des de|desde|in|en|el|al)\s+)?\b(\d{3,4})\s*[–—-]\s*(\d{2,4})\b(\s*${BC})?`, 'giu'), (m, pre, a, b, bc) => {
+  s = s.replace(new RegExp(String.raw`(\b(?:entre|between|from|des de|desde|in|en|el|al)\s+)?\b(\d{3,4})\s*[–—-]\s*(\d{2,4})\b(\s*(?:${BC}|${AD}))?`, 'giu'), (m, pre, a, b, eraRaw) => {
     let A = +a, B = +b;
     if (b.length === 2 && a.length === 4) B = Math.floor(A / 100) * 100 + B;
-    if (B < A && !bc) return m;
-    const era = bc ? ' ' + D.bc : '';
+    if (B < A && !eraRaw) return m;
+    const era = eraRaw ? (' ' + (new RegExp(BC, 'iu').test(eraRaw) ? D.bc : D.ad)) : '';
     if (pre && /entre|between/i.test(pre)) return `${pre}${l.y(A)} ${lang === 'en' ? 'and' : lang === 'es' ? 'y' : 'i'} ${l.y(B)}${era}`;
     if (pre && /from|des de|desde/i.test(pre)) return `${pre}${l.y(A)} ${lang === 'en' ? 'to' : lang === 'es' ? 'a' : 'a'} ${l.y(B)}${era}`;
     return (pre && !/^(in|en)\s/i.test(pre) ? pre : pre ? (lang === 'en' ? '' : pre) : '') + D.range(l.y(A), l.y(B)) + era;
   });
   // anys amb era
-  s = s.replace(new RegExp(String.raw`\b(\d{1,5})\s*(${BC}|${AD})`, 'gu'), (m, y, era) => `${l.y(+y)} ${new RegExp(BC, 'u').test(era) ? D.bc : D.ad}`);
+  s = s.replace(new RegExp(String.raw`\b(\d{1,5})\s*(${BC}|${AD})`, 'giu'), (m, y, era) => `${l.y(+y)} ${new RegExp(BC, 'iu').test(era) ? D.bc : D.ad}`);
+  // qualsevol aC / dC / a.C. / d.C. / a. de C. / d. de C. solt (p. ex. després de "segle quatre dC")
+  s = s.replace(/(?<![\p{L}])(?:a\.?\s*(?:de\s+)?C\.?|a\.?\s*n\.?\s*e\.?)(?![\p{L}])/giu, D.bc);
+  s = s.replace(/(?<![\p{L}])(?:d\.?\s*(?:de\s+)?C\.?|d\.?\s*n\.?\s*e\.?)(?![\p{L}])/giu, D.ad);
   // anys sols (3-4 xifres, sense punt de milers)
   s = s.replace(/(?<![\d.,:])(\d{3,4})(?![\d.,:]\d)/g, (m, y) => l.y(+y));
   // la resta de nombres petits, en lletres

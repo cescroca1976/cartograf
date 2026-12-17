@@ -5,6 +5,7 @@ import { snapshotFor, loadSnapshot, setContextLang } from './context.js';
 import { readingTime } from './narrator.js';
 import { formatYear, personHome, peopleIn } from './story.js';
 import { spriteFor } from './sprites.js';
+import { localLookup } from './analyzer/gazetteer.js';
 
 const d3 = window.d3;
 
@@ -40,6 +41,13 @@ export class Player {
   play() {
     if (!this.story) return;
     if (this.t >= this.story.end) this.seek(this.story.start);
+    if (this.narrator.enabled && this.narrator.prepareTexts && this.story.events?.length) {
+      const texts = this.story.events
+        .slice(Math.max(0, this.lastShown + 1))
+        .map(ev => ev.narration || [ev.title, ev.text].filter(Boolean).join('. '))
+        .filter(Boolean);
+      if (texts.length) this.narrator.prepareTexts(texts, this.story.lang);
+    }
     this.playing = true; this.lastFrame = performance.now();
     this.narrator.resume();
     this.ui.onPlayState?.(true);
@@ -199,7 +207,7 @@ export class Player {
 
     // 3) llocs, figureta, fronteres i fletxes
     this.showPlaces(ev);
-    this.peopleOf(ev).forEach((p, k) => this.showPerson(p, ev.year, 400 + k * 350));
+    this.peopleOf(ev).forEach((p, k) => this.showPerson(p, ev.year, 400 + k * 350, this.story._fitxa?.[ev.block]));
     this.drawTerritory(after, true, gained);
     const arrowsMs = this.drawArrows(ev);
     if (!narrate) return;
@@ -218,13 +226,21 @@ export class Player {
   /** Llocs de l'escena + figureta animada que representa el que passa + rètol de l'any. */
   showPlaces(ev) {
     ev.places.forEach((p, k) => p.coord && this.overlay.addPlace({ name: p.name, coord: p.coord, kind: p.kind, delay: k * 180 }));
+    this.showSceneSprite(ev);
+  }
+  showSceneSprite(ev) {
     const coord = this.sceneCoord(ev);
-    if (coord) this.overlay.addScene({ coord, sprite: spriteFor(ev), year: formatYear(ev.year, this.story.lang), delay: 150 });
+    if (coord) this.overlay.addScene({ coord, sprite: spriteFor(ev), year: ev.hideYear ? '' : formatYear(ev.year, this.story.lang), delay: 150 });
   }
 
   /** Mostra un personatge al mapa allà on era (o vivia) l'any donat, amb el nom al costat. */
-  showPerson(person, year = this.t, delay = 0) {
-    const h = personHome(person, year);
+  showPerson(person, year = this.t, delay = 0, fx = null) {
+    let h = personHome(person, year);
+    // amb fitxa: la figura surt en un dels llocs de la fitxa (on viu, si n'és un; si no, al lloc principal)
+    if (fx?.main) {
+      const at = h && fx.places.find(q => Math.abs(q.coord[0] - h.coord[0]) < 0.5 && Math.abs(q.coord[1] - h.coord[1]) < 0.5);
+      if (!at) h = { place: fx.main.name, coord: fx.main.coord };
+    }
     if (!h) return false;
     const added = this.overlay.addPerson({ id: person.id, name: person.short || person.name, coord: h.coord, place: h.place || '', delay });
     if (added) this.ui.onPerson?.(person, h);
@@ -264,33 +280,105 @@ export class Player {
   }
 
   /**
-   * Mode documental: prepara l'escena i (vol de càmera; en arribar, llocs i figureta).
-   * Les fletxes i els canvis de fronteres no surten fins que es crida cue(), en el moment exacte
-   * en què la veu llegeix el moviment.
+   * Mode documental: prepara l'escena i (la càmera hi vola de seguida). Amb defer, res més no surt fins que
+   * el director ho demana, en el moment exacte en què la veu diu la paraula: reveal() (lloc principal, figureta,
+   * imatges de l'escena), showPlace(p) (un lloc quan se l'anomena) i cue() (fletxes i canvis de fronteres).
+   * arriveIn: ms fins a la primera paraula de l'escena (la càmera intenta arribar-hi a temps).
+   * later: llocs que es mostraran a part, quan la veu els anomeni (reveal no els mostra).
    */
-  stageEvent(i) {
+  stageEvent(i, { defer = false, arriveIn = null, later = null } = {}) {
     const story = this.story, ev = story.events[i];
     this.lastShown = i;
     const token = this.holdToken = Symbol();
     this.hold = true;
     this.t = ev.year; this.ui.onTime?.(this.t); this.updateContext(ev.year);
     this.overlay.clear();
-    this.ui.onEvent?.(ev, i);
+    this.ui.onEvent?.(ev, i, { deferImages: defer });
     const before = territoryAt(story, { uptoIndex: i });
     const after = new Map(before);
     const gained = applyChanges(after, ev.territory);
     const cam = this.cameraFor(ev, gained);
-    const flyMs = cam ? Math.max(2200, Math.min(4200, cam.duration * 0.62)) : 0;
-    if (cam) this.map.flyTo({ ...cam, duration: flyMs, essential: true, curve: 1.15, easing: easeInOutCubic });
+    let flyMs = cam ? Math.max(2200, Math.min(4200, cam.duration * 0.62)) : 0;
+    if (cam && arriveIn != null) flyMs = Math.max(1100, Math.min(4200, arriveIn - 150, cam.duration * 0.62));
+    const pre = this._pre;
+    if (pre?.i === i && performance.now() < pre.end + 400) flyMs = Math.max(0, pre.end - performance.now());   // la càmera ja hi anava
+    else if (cam) this.map.flyTo({ ...cam, duration: flyMs, essential: true, curve: 1.15, easing: easeInOutCubic });
+    this._pre = null;
+    const ok = () => this.holdToken === token;
+    const arrived = wait(flyMs).then(() => { if (ok()) this.keepClear(this.sceneCoords(ev)); });
+    const shown = new Set();
+    const showPlace = (p, delay = 0) => arrived.then(() => {
+      if (!ok() || shown.has(p) || !p.coord) return;
+      shown.add(p);
+      this.overlay.addPlace({ name: p.name, coord: p.coord, kind: p.kind, delay });
+    });
+    let revealed = false;
+    const reveal = () => arrived.then(() => {
+      if (!ok() || revealed) return;
+      revealed = true;
+      ev.places.forEach((p, k) => { if (!later?.has(p)) showPlace(p, k * 180); });
+      this.showSceneSprite(ev);
+      if (defer) this.ui.onEventImages?.(ev, i);
+    });
+    if (!defer) reveal();
     let cued = false;
-    const arrived = wait(flyMs).then(() => { if (this.holdToken === token) this.showPlaces(ev); });
     const cue = (durMs = 2600) => {
-      if (cued || this.holdToken !== token) return 0;
+      if (cued || !ok()) return 0;
       cued = true;
-      this.drawTerritory(after, true, gained);
-      return this.drawArrows(ev, durMs);
+      reveal();
+      arrived.then(() => {
+        if (!ok()) return;
+        this.drawTerritory(after, true, gained);
+        this.drawArrows(ev, durMs);
+      });
+      return durMs;
     };
-    return { arrived, cue, flyMs, hasMotion: ev.arrows.length > 0 || gained.length > 0 };
+    return { arrived, cue, reveal, showPlace, flyMs, hasMotion: ev.arrows.length > 0 || gained.length > 0 };
+  }
+
+  /**
+   * La càmera comença a volar cap a l'escena i abans que no comenci la seva frase (sense esborrar res), perquè
+   * hi arribi just quan la veu en digui la primera paraula.
+   */
+  preFly(i, ms = 1500) {
+    const ev = this.story?.events[i];
+    if (!ev) return;
+    const after = new Map(territoryAt(this.story, { uptoIndex: i }));
+    const gained = applyChanges(after, ev.territory);
+    const cam = this.cameraFor(ev, gained);
+    if (!cam) return;
+    this.map.flyTo({ ...cam, duration: ms, essential: true, curve: 1.15, easing: easeInOutCubic });
+    this._pre = { i, end: performance.now() + ms };
+  }
+
+  /** Coordenades que han de quedar a la vista en una escena: llocs, fletxes, llocs de la fitxa i personatges. */
+  sceneCoords(ev) {
+    const out = [];
+    for (const p of ev.places || []) if (p.coord) out.push(p.coord);
+    for (const a of ev.arrows || []) { const pth = arrowPath(this.story, ev, a); if (pth) out.push(pth[0], pth[pth.length - 1]); }
+    return out;
+  }
+
+  /**
+   * Comprovació final: si algun punt de l'escena ha quedat sota la làmina de l'esquerra (o qualsevol altre panell),
+   * la càmera es desplaça (i, si cal, s'allunya) perquè tot quedi a l'espai lliure, una mica a la dreta del centre.
+   */
+  keepClear(coords) {
+    if (!coords?.length || this.map.isMoving()) return;
+    const P = this.pad(), el = this.map.getContainer(), W = el.clientWidth, H = el.clientHeight;
+    const box = { l: P.left, r: W - P.right, t: P.top, b: H - P.bottom };
+    if (box.r - box.l < 80 || box.b - box.t < 80) return;
+    const pts = coords.map(c => this.map.project(c)).filter(q => Number.isFinite(q.x) && Number.isFinite(q.y));
+    if (!pts.length) return;
+    const x0 = Math.min(...pts.map(q => q.x)), x1 = Math.max(...pts.map(q => q.x)) + 70;   // +70: el nom del lloc va a la dreta del punt
+    const y0 = Math.min(...pts.map(q => q.y)) - 30, y1 = Math.max(...pts.map(q => q.y)) + 20;
+    if (x0 >= box.l && x1 <= box.r && y0 >= box.t && y1 <= box.b) return;
+    const k = Math.min(1, (box.r - box.l) / Math.max(1, x1 - x0), (box.b - box.t) / Math.max(1, y1 - y0));
+    const dz = k < 1 ? Math.log2(k) - 0.15 : 0;
+    // centre de l'escena → centre de l'espai lliure
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, fx = (box.l + box.r) / 2, fy = (box.t + box.b) / 2;
+    const target = this.map.unproject([W / 2 + (cx - fx), H / 2 + (cy - fy)]);
+    this.map.easeTo({ center: target, zoom: this.map.getZoom() + dz, duration: 900, essential: true });
   }
 
   /**
@@ -299,7 +387,7 @@ export class Player {
    * si la frase descriu un moviment entre dos llocs, una fletxa.
    * Retorna { arrived, cue } o null.
    */
-  autoScene({ text, places, year = this.t, move = false, sprite = null }) {
+  autoScene({ text, places, year = this.t, move = false, sprite = null, arrows = null }) {
     if (!places?.length) return null;
     const token = this.holdToken = Symbol();
     if (year !== this.t) { this.t = year; this.ui.onTime?.(year); this.updateContext(year); }
@@ -309,10 +397,11 @@ export class Player {
     const inView = coords.every(c => { const q = this.map.project(c); return q.x > P.left && q.x < W - P.right && q.y > P.top + 40 && q.y < H - P.bottom; });
     let flyMs = 0;
     const regionOnly = places.every(p => p.region);
-    if (!inView || (z < 4.2 && !regionOnly)) {
-      const cam = this.cameraFor({ places, arrows: [], maxZoom: regionOnly ? 5.2 : 6.4 }, []);
+    const oneCity = places.length === 1 && !regionOnly;
+    if (!inView || (z < 4.2 && !regionOnly) || (oneCity && z < CITY_ZOOM - 1.5)) {
+      const cam = this.cameraFor({ places: places.map(p => ({ ...p, kind: p.region ? 'region' : p.kind })), arrows: move && coords.length > 1 ? [{ path: [coords[0], coords[coords.length - 1]] }] : [], maxZoom: regionOnly ? 5.2 : undefined }, []);
       if (cam) {
-        if (places.length === 1) cam.zoom = Math.max(Math.min(cam.zoom, regionOnly ? 5 : 6.2), regionOnly ? 4 : 5.2);
+        if (places.length === 1 && regionOnly) cam.zoom = Math.max(Math.min(cam.zoom, 5), 4);
         flyMs = Math.max(1800, Math.min(3200, cam.duration * 0.5));
         this.map.flyTo({ ...cam, duration: flyMs, essential: true, curve: 1.15, easing: easeInOutCubic });
       }
@@ -320,6 +409,7 @@ export class Player {
     const ev = { title: text, text: '', places, arrows: move ? [{ kind: 'army' }] : [], sprite, noDefault: true };
     const arrived = wait(flyMs).then(() => {
       if (this.holdToken !== token) return;
+      this.keepClear(coords);
       places.forEach((p, k) => this.overlay.addPlace({ name: p.name, coord: p.coord, kind: p.region ? 'region' : 'city', delay: k * 160 }));
       const sp = spriteFor(ev);
       this.overlay.addScene({ coord: coords[move && coords.length > 1 ? coords.length - 1 : 0], sprite: sp, year: formatYear(this.t, this.story.lang), delay: 120 });
@@ -328,6 +418,11 @@ export class Player {
     const cue = (durMs = 2600) => {
       if (cued || this.holdToken !== token || !move || coords.length < 2) return 0;
       cued = true;
+      if (arrows) {
+        // fletxes de la fitxa: origen → destí tal com diu la fitxa del paràgraf
+        arrows.forEach((a, k) => this.overlay.addArrow({ path: a.path, kind: a.kind, color: '#e0a040', label: a.label || '', duration: durMs, delay: k * 300 }));
+        return durMs + arrows.length * 300;
+      }
       const kind = /vaixell|nau|naus|flota|navega|naveg|mar\b|port\b|barco|fleet|ship|sail/i.test(text) ? 'fleet' : /comer|mercader|ruta|caravana|trade|merchant/i.test(text) ? 'trade' : /exili|fugi|emigr|diàspora|poble|famíli|migr/i.test(text) ? 'migration' : 'army';
       this.overlay.addArrow({ path: [coords[0], coords[coords.length - 1]], kind, color: '#e0a040', label: '', duration: durMs });
       return durMs;
@@ -365,7 +460,9 @@ export class Player {
     const hasGeo = ev.places?.some(p => p.coord) || ev.arrows?.length || gained?.length;
     if (ev.camera && !hasGeo) return { ...ev.camera, padding: pad, pitch: ev.camera.pitch ?? 40, bearing: ev.camera.bearing ?? 0, duration: this.flyDuration(ev.camera.center, ev.camera.zoom) };
     const coords = [];
-    for (const p of ev.places) if (p.coord) coords.push(p.coord);
+    // la regió de la fitxa (marcada al seu centre) no allunya la càmera si l'escena ja té llocs concrets
+    const pts = ev.places.filter(p => p.coord), spots = pts.filter(p => p.kind !== 'region' && !p.region);
+    for (const p of spots.length ? spots : pts) coords.push(p.coord);
     for (const a of ev.arrows) { const pth = arrowPath(this.story, ev, a); if (pth) coords.push(...pth); }
     // territori guanyat: sencer si és a la zona de l'escena (no s'allunya la càmera per terres llunyanes)
     const core = coords.length ? boundsOf(coords) : null;
@@ -378,19 +475,28 @@ export class Player {
     }
     const b = boundsOf(coords);
     if (!b) return ev.camera ? { ...ev.camera, padding: pad, pitch: ev.camera.pitch ?? 40, bearing: ev.camera.bearing ?? 0, duration: this.flyDuration(ev.camera.center, ev.camera.zoom) } : null;
-    // el centre és el de l'escena; el padding de la càmera el posa al mig de l'espai lliure de la pantalla
+    const pitch0 = this.story.camera?.pitch ?? 35;
     const cx = (b[0][0] + b[1][0]) / 2, cy = (b[0][1] + b[1][1]) / 2;
-    // mida mínima: un lloc sol es veu amb el seu entorn (no a tocar de terra)
-    const hw = Math.max(4, (b[1][0] - b[0][0]) / 2), hh = Math.max(2.6, (b[1][1] - b[0][1]) / 2);
-    const fb = [[cx - hw, cy - hh], [cx + hw, cy + hh]];
-    // −0.35: marge per la inclinació 3D (la perspectiva estira la part de baix i dels costats)
-    const c = { center: { lng: cx, lat: cy }, zoom: Math.min(ev.maxZoom ?? 7.2, this.fitZoom(fb, pad) - 0.35) };
-    const zoom = Math.max(3, Math.min(7.2, c.zoom));
-    const pitch = this.story.camera?.pitch ?? 35;
-    const cur = this.map.getCenter();
-    const dist = d3.geoDistance([cur.lng, cur.lat], [c.center.lng, c.center.lat]);
-    void dist;
-    return { center: c.center, zoom, padding: pad, pitch: zoom > 4.5 ? pitch : pitch * 0.4, bearing: 0, duration: this.flyDuration([c.center.lng, c.center.lat], zoom) };
+    const spanDeg = Math.max(b[1][0] - b[0][0], b[1][1] - b[0][1]);
+    // moviment entre continents (o escena molt extensa): vista global amb l'origen i el destí a la mateixa pantalla
+    const far = d3.geoDistance(b[0], b[1]) > 0.55 || spanDeg > 38;
+    // escena en una sola ciutat: la càmera baixa fins al nivell de la ciutat
+    const city = spanDeg < 0.6 && spots.length > 0 && !(gained?.length) && spots.every(isCity);
+    let zoom, pitch;
+    if (city) {
+      zoom = Math.min(ev.maxZoom ?? CITY_ZOOM, CITY_ZOOM);
+      pitch = Math.max(pitch0, 45);
+    } else {
+      // mida mínima: un lloc sol (o una regió) es veu amb el seu entorn
+      const hw = Math.max(far ? 0 : 1.6, (b[1][0] - b[0][0]) / 2), hh = Math.max(far ? 0 : 1.1, (b[1][1] - b[0][1]) / 2);
+      const fb = [[cx - hw, cy - hh], [cx + hw, cy + hh]];
+      // −0.35: marge per la inclinació 3D (la perspectiva estira la part de baix i dels costats); en vista global, més marge
+      const z = this.fitZoom(fb, pad) - (far ? 0.25 : 0.35);
+      zoom = Math.max(far ? 1.1 : 2.6, Math.min(ev.maxZoom ?? 8, z));
+      pitch = far ? 0 : zoom > 4.5 ? pitch0 : pitch0 * 0.4;
+    }
+    const center = { lng: cx, lat: cy };
+    return { center, zoom, padding: pad, pitch, bearing: 0, duration: this.flyDuration([cx, cy], zoom) };
   }
 
   /** Espai lliure de la pantalla (fora dels panells), en píxels de marge per cada costat. */
@@ -430,5 +536,15 @@ export class Player {
   }
 }
 
+/** El lloc és una ciutat (o un monument dins d'una ciutat)? Les regions, països i illes no baixen al nivell de ciutat. */
+function isCity(p) {
+  if (p.kind === 'city' || p.kind === 'site') return true;
+  if (p.kind === 'region' || p.region) return false;
+  const v = localLookup(String(p.name || '').split(',')[0].replace(/\s*\(.*\)$/, '').trim());
+  if (v) return v.kind === 'place' && !v.sel;
+  // nom desconegut: si conté un genèric de ciutat o d'edifici, sí («Sant Vidal de Ravenna», «Mesquita de Còrdova»)
+  return /\b(sant|santa|sants|mesquita|catedral|basílica|monestir|església|palau|castell|temple|ciutat|cort|torre|abadia|port de)\b/i.test(p.name || '');
+}
+const CITY_ZOOM = 10.6;   // nivell de ciutat (es veu el nucli i el seu entorn immediat)
 const easeInOutCubic = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const wait = ms => new Promise(r => setTimeout(r, Math.max(0, ms)));

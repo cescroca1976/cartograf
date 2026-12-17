@@ -111,12 +111,13 @@ export const rootFolder = () => folder(ROOT_NAME);
 
 /** Puja (o substitueix, si passes `id`) un fitxer petit o mitjà. */
 async function upload(blob, meta, id) {
+  const m = { ...meta };
+  if (id) delete m.parents;
   const form = new FormData();
-  form.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
+  form.append('metadata', new Blob([JSON.stringify(m)], { type: 'application/json' }));
   form.append('file', blob);
   const url = id ? `${UPLOAD}/files/${id}?uploadType=multipart&fields=id,name,webViewLink`
     : `${UPLOAD}/files?uploadType=multipart&fields=id,name,webViewLink`;
-  if (id) delete meta.parents;
   const r = await call(url, { method: id ? 'PATCH' : 'POST', body: form });
   return r.json();
 }
@@ -348,3 +349,47 @@ export async function pickFiles({ kind = 'doc', multiple = false, onProgress = (
 }
 
 export const folderLink = async () => 'https://drive.google.com/drive/folders/' + await rootFolder();
+
+// ---------- desat i recuperació d'àudios TTS a Google Drive (Cartògraf/Àudio) ----------
+const audioFolder = () => rootFolder().then(p => folder('Àudio', p));
+
+/** Cerca un paquet d'àudio ja generat al Drive per no tornar a consumir crèdits d'API. */
+export async function loadAudioBundle(keyName) {
+  if (!connected() || !keyName) return null;
+  try {
+    const parent = await audioFolder();
+    const fname = safeName(keyName) + '.audio.json';
+    const query = `name='${q(fname)}' and '${parent}' in parents and trashed=false`;
+    const r = await call(API + '/files?fields=files(id)&q=' + encodeURIComponent(query));
+    const id = (await r.json()).files?.[0]?.id;
+    if (!id) return null;
+    const data = await (await call(`${API}/files/${id}?alt=media`)).json();
+    return data && data.clips ? { id, data } : null;
+  } catch (e) {
+    console.warn('loadAudioBundle error:', e);
+    return null;
+  }
+}
+
+/** Desa o actualitza un paquet d'àudio TTS a Cartògraf/Àudio dins del teu Google Drive. */
+export async function saveAudioBundle(keyName, payload) {
+  if (!connected() || !keyName || !payload?.clips) return false;
+  try {
+    const parent = await audioFolder();
+    const fname = safeName(keyName) + '.audio.json';
+    const query = `name='${q(fname)}' and '${parent}' in parents and trashed=false`;
+    const r = await call(API + '/files?fields=files(id)&q=' + encodeURIComponent(query));
+    const existingId = (await r.json()).files?.[0]?.id;
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const meta = { name: fname, mimeType: 'application/json', parents: [parent] };
+    if (blob.size > 4 * 1024 * 1024 && !existingId) {
+      await uploadLarge(blob, meta);
+    } else {
+      await upload(blob, meta, existingId);
+    }
+    return true;
+  } catch (e) {
+    console.warn('saveAudioBundle error:', e);
+    return false;
+  }
+}

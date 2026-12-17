@@ -2,7 +2,7 @@
 <html lang="ca" data-theme="chrono">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>Cartògraf · Mapes històrics en moviment</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2214%22 fill=%22%2316283f%22/%3E%3Cpath d=%22M6 18c4-6 8-8 12-4s6 2 8-2%22 stroke=%22%23e9dfc6%22 stroke-width=%223%22 fill=%22none%22/%3E%3C/svg%3E">
   <link rel="stylesheet" href="vendor/maplibre-gl.css">
@@ -41,6 +41,9 @@
 
   <!-- dalt a la dreta: accions -->
   <div class="top-right">
+    <select id="sel-voice-top" class="pill-btn glass" title="Tria la veu de narració (PC Local gratuït: Grau, Enric, Quim, Pere, Lluc… o Gemini API)" style="max-width:220px;cursor:pointer"></select>
+    <button id="btn-test-voice" class="pill-btn glass" title="Escolta una frase de prova amb la veu seleccionada">🔊 Prova</button>
+    <button id="btn-gen-voice-top" class="pill-btn glass" title="Genera manualment tota la narració amb la veu seleccionada (PC local gratuït o Gemini API) i la desa a la memòria cau">🎙 Genera veu</button>
     <button id="btn-record" class="pill-btn glass record-btn" title="Grava el documental en vídeo" hidden><span class="rec-dot">●</span> Gravar vídeo</button>
     <button id="btn-editor" class="cta-btn glass-gold" title="Crea una història a partir d'un text o d'un Word">✦ Pujar Word / Text</button>
   </div>
@@ -52,6 +55,8 @@
   <div id="edit-tools" class="edit-tools glass" hidden>
     <button id="btn-edit-text" title="Atura el vídeo i obre tot el text, a l'última paraula llegida, per editar-lo">✎ Text</button>
     <button id="btn-edit-img" title="Canvia la imatge que hi ha ara al visor per una del teu ordinador">🖼 Imatge</button>
+    <button id="btn-gen-voice" title="Genera manualment tota la narració amb la veu seleccionada i la desa a la memòria cau">🎙 Genera veu</button>
+    <button id="btn-clear-voice-top" title="Tria quin vídeo/document o àudio concret vols esborrar de la memòria cau local">🗑 Gestiona cau</button>
     <span class="et-sep"></span>
     <span class="et-lbl" title="Moment d'entrada de l'escena actual">Escena</span>
     <button id="btn-scene-minus" class="et-sq" title="Avança l'escena actual: entra una frase abans">−</button>
@@ -63,15 +68,22 @@
   <!-- canvi d'imatge: 10 opcions d'internet (Wikimedia) o una del teu ordinador -->
   <div id="img-pick" class="img-pick glass" hidden>
     <div class="ip-head">
-      <b>Canvia la imatge</b>
-      <input id="ip-q" type="search" placeholder="Què vols buscar…" title="Escriu i prem Enter per buscar a tot internet">
+      <b>Paraula clau:</b>
+      <input id="ip-q" type="search" placeholder="Edita la paraula clau a buscar…" title="Escriu o edita la paraula clau i prem Enter per buscar" style="flex:1;min-width:200px">
       <button id="ip-search" title="50 propostes de Wikimedia amb aquestes paraules (obres antigues)">🔎 Wikimedia</button>
-      <button id="ip-web" title="Cerca general a internet: Openverse (Flickr, museus…), Art Institute of Chicago i Wikimedia (Enter)">🌐 Tot internet</button>
+      <button id="ip-web" title="Cerca general a internet: Google Imatges (si configurat), museus, Openverse i Wikimedia (Enter)">🌐 Tot internet</button>
+      <button id="ip-gapi" title="Resultats directes de l'API oficial de Google Imatges (Custom Search)">🔍 Google Imatges</button>
       <button id="ip-voice" title="Digues què vols buscar i ho busco a tot internet">🎤 Per veu</button>
       <button id="ip-google" title="Obre Google Imatges en una pestanya nova amb aquesta cerca">Google ↗</button>
       <button id="ip-local" title="Tria una imatge del teu ordinador">📁 Del meu ordinador</button>
       <button id="ip-drive" title="Tria una imatge del teu Google Drive">☁ Del meu Drive</button>
       <button id="ip-close" title="Tanca sense canviar res (Esc)">Tanca</button>
+    </div>
+    <div id="ip-ctxbar" style="display:flex;align-items:center;gap:10px;padding:4px 12px 6px;font-size:12px;color:#d6cbb5;border-bottom:1px solid rgba(255,215,150,.15);flex-wrap:wrap">
+      <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap"><input type="checkbox" id="ip-ctx-on" checked> Usar context del text</label>
+      <span style="opacity:.8">Cerca real:</span>
+      <strong id="ip-ctx-preview" style="color:#f5c84c;flex:1;min-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></strong>
+      <button id="ip-ctx-edit" style="background:rgba(255,255,255,.08);color:#e9dfc6;border:1px solid rgba(255,215,150,.3);border-radius:6px;padding:2px 8px;font-size:11.5px;cursor:pointer" title="Copia aquesta cerca completa a la caixa per editar-la lliurement">✎ Edita la cerca completa</button>
     </div>
     <div class="ip-main">
       <div class="ip-list" tabindex="0"></div>
@@ -115,6 +127,7 @@
       <button id="btn-zoom-in" title="Apropa">+</button>
       <button id="btn-zoom-out" title="Allunya">−</button>
       <button id="btn-north" title="Restableix el nord">🧭</button>
+      <button id="btn-cinema" title="Pantalla completa: només el mapa i les làmines (tecla «f»; doble clic per tornar)">⛶</button>
     </div>
   </div>
 
@@ -128,6 +141,7 @@
       </div>
       <div class="tl-controls">
         <label class="stop-check" id="stop-wrap"><input type="checkbox" id="chk-stop2" checked> <span>Pausar a cada fita</span></label>
+        <button id="btn-subs" class="ctrl-btn" title="Subtítols (tecla «s»)">💬</button>
         <button id="btn-voice" class="ctrl-btn on" title="Narració">🔊</button>
         <select id="sel-speed" class="ctrl-select" title="Velocitat">
           <option value="0.5">Lenta</option><option value="1" selected>Normal</option><option value="2">Ràpida</option>
@@ -167,6 +181,8 @@
     <label>Velocitat de la veu <span id="rate-val">1.0</span>
       <input type="range" id="rng-rate" min="0.7" max="1.4" step="0.05" value="1">
     </label>
+    <button id="btn-gen-voice-cfg" class="pill-btn glass" style="width:100%;margin-top:6px">🎙 Genera tota la veu (local o API)</button>
+    <button id="btn-clear-voice-cfg" class="pill-btn glass" style="width:100%;margin-top:6px">🗑 Tria vídeo/àudio a esborrar…</button>
     <div class="panel-section-title">Edicions</div>
     <button id="btn-edits-json" class="pill-btn glass" style="width:100%">Descarrega la història editada (.json)</button>
     <button id="btn-edits-drop" class="pill-btn glass" style="width:100%;margin-top:6px">Descarta totes les edicions</button>

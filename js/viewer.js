@@ -8,15 +8,24 @@ export class Viewer {
   constructor(el, { dwell = () => 4000, onShow, story } = {}) {
     this.el = el; this.dwell = dwell; this.onShow = onShow; this.story = story || (() => null);
     this.queue = []; this.current = null; this.shownAt = 0; this.timer = null;
-    el.innerHTML = `<div class="viewer-pic"><img alt=""><button class="viewer-full" title="Pantalla completa">⛶</button></div>
+    el.innerHTML = `<div class="viewer-pic"><img alt=""><button class="viewer-full" title="Pantalla completa">⛶</button><button class="viewer-minbtn" title="Fes la imatge petita / gran">▾</button></div>
       <div class="viewer-cap"><div class="vc-title"></div><div class="vc-line"></div><div class="vc-desc"></div></div>`;
     this.cap = el.querySelector('.viewer-cap'); this.pic = el.querySelector('.viewer-pic');
     this.img = el.querySelector('img');
     this.img.onerror = () => { if (this.current) { this.current.broken = true; this.next(true); } };
     this.img.onload = () => { this.good = this.current; this.fit(); };
-    this.pic.onclick = () => this.fullscreen();
+    this.pic.onclick = () => { if (!document.body.classList.contains('cinema')) this.fullscreen(); };
     addEventListener('resize', () => this.fit());
     el.querySelector('.viewer-full').onclick = e => { e.stopPropagation(); this.fullscreen(); };
+    // mòbil: la imatge es pot fer petita perquè no tapi el mapa (es recorda)
+    if (localStorage.getItem('viewer-mini') === '1') document.body.classList.add('viewer-mini');
+    el.querySelector('.viewer-minbtn').onclick = e => {
+      e.stopPropagation();
+      const on = document.body.classList.toggle('viewer-mini');
+      localStorage.setItem('viewer-mini', on ? '1' : '0');
+      this.fit();
+      dispatchEvent(new Event('cartograf:layout'));
+    };
   }
 
   /** item: {src, full, title, caption, credit, type, kind:'doc'|'ev'|'person', ref}. now = es mostra de seguida. */
@@ -67,8 +76,17 @@ export class Viewer {
   /** Mida màxima del requadre (també la fa servir l'enquadrament del mapa). */
   static maxBox() {
     const W = innerWidth, H = innerHeight;
+    // mòbil en vertical: a dalt, a tota l'amplada, fins a un terç de la pantalla
+    const mini = document.body.classList.contains('viewer-mini');
+    if (W <= 700 && mini) return { w: Math.round(W * 0.42), h: Math.round(H * 0.16) };
+    if (W <= 700) return { w: W - 16, h: Math.max(130, Math.round(H * 0.27)) };
+    if (H <= 500 && mini) return { w: Math.round(W * 0.22), h: Math.round(H * 0.32) };
+    // mòbil en horitzontal: a l'esquerra, entre les barres de dalt (≈96 px) i la línia de temps (≈90 px)
+    if (H <= 500) return { w: Math.round(W * 0.42), h: Math.max(120, H - 96 - 96) };
+    if (document.body.classList.contains('cinema')) return { w: Math.min(860, Math.max(360, W * 0.4)), h: Math.max(200, H - 32) };
     return { w: Math.min(860, Math.max(360, W * 0.42)), h: Math.max(200, H - 16 - 140) };
   }
+  minW() { return document.body.classList.contains('viewer-mini') ? 120 : (innerWidth <= 700 || innerHeight <= 500 ? 200 : 300); }
   /** El requadre adopta la proporció de la imatge: cap espai buit al voltant. */
   fit() {
     const w = this.img.naturalWidth, h = this.img.naturalHeight;
@@ -77,11 +95,11 @@ export class Viewer {
     let k = Math.min(m.w / w, m.h / h);
     // el peu ocupa alçada: es mesura a l'amplada final i la imatge s'encongeix el que calgui
     for (let i = 0; i < 2; i++) {
-      this.el.style.width = Math.max(300, Math.round(w * k)) + 'px';
+      this.el.style.width = Math.max(Math.min(this.minW(), m.w), Math.round(w * k)) + 'px';
       const ch = this.cap.hidden ? 0 : this.cap.offsetHeight;
       k = Math.min(m.w / w, (m.h - ch) / h);
     }
-    this.el.style.width = Math.max(300, Math.round(w * k)) + 'px';
+    this.el.style.width = Math.max(Math.min(this.minW(), m.w), Math.round(w * k)) + 'px';
     this.el.style.height = 'auto';
     this.pic.style.height = Math.round(h * k) + 'px';
   }

@@ -10,6 +10,81 @@ import { seaRoute } from './analyzer/searoute.js';
 import { unitAt, unitInfo, resolveUnits } from './geo.js';
 import { PALETTE, slug, ARROW_KINDS, formatYear } from './story.js';
 
+// ---------- memòria cau de històries completes (text + imatges + personatges) a IndexedDB ----------
+const STORY_DB = 'cartograf_full_stories', STORY_STORE = 'stories', STORY_TTL = 30 * 24 * 3600e3;
+let _storyDb = null;
+function openStoryDb() {
+  return _storyDb ||= new Promise((res, rej) => {
+    try {
+      const r = indexedDB.open(STORY_DB, 1);
+      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(STORY_STORE)) r.result.createObjectStore(STORY_STORE, { keyPath: 'k' }); };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    } catch (e) { rej(e); }
+  });
+}
+async function storyCacheKey(text, lang, isDoc) {
+  const normText = String(text || '').replace(/\s+/g, ' ').trim();
+  const raw = `${lang}|${isDoc ? 1 : 0}|${normText}`;
+  try {
+    const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('');
+  } catch {
+    let h = 2166136261;
+    for (let i = 0; i < raw.length; i++) h = Math.imul(h ^ raw.charCodeAt(i), 16777619);
+    return 's' + (h >>> 0).toString(16) + '_' + raw.length;
+  }
+}
+async function getCachedStory(k) {
+  try {
+    const db = await openStoryDb();
+    return await new Promise(res => {
+      const r = db.transaction(STORY_STORE, 'readonly').objectStore(STORY_STORE).get(k);
+      r.onsuccess = () => res(r.result && Date.now() - (r.result.ts || 0) < STORY_TTL ? r.result.story : null);
+      r.onerror = () => res(null);
+    });
+  } catch (e) { console.warn('getCachedStory error:', e); return null; }
+}
+async function putCachedStory(k, story) {
+  try {
+    const clean = JSON.parse(JSON.stringify(story));
+    const db = await openStoryDb();
+    await new Promise(res => {
+      const tx = db.transaction(STORY_STORE, 'readwrite');
+      tx.objectStore(STORY_STORE).put({ k, story: clean, ts: Date.now() });
+      tx.oncomplete = () => res();
+      tx.onerror = e => { console.warn('putCachedStory tx error:', e); res(); };
+    });
+    console.log('Història completa desada a memòria cau local (IndexedDB).');
+  } catch (e) { console.warn('putCachedStory error:', e); }
+}
+export async function listCachedStories() {
+  try {
+    const db = await openStoryDb();
+    const all = await new Promise(res => {
+      const r = db.transaction(STORY_STORE, 'readonly').objectStore(STORY_STORE).getAll();
+      r.onsuccess = () => res(r.result || []);
+      r.onerror = () => res([]);
+    });
+    const seen = new Set();
+    return all
+      .filter(x => x?.story?.events?.length && Date.now() - (x.ts || 0) < STORY_TTL)
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+      .filter(x => { const id = (x.story.title || '') + '|' + x.story.events.length; if (seen.has(id)) return false; seen.add(id); return true; });
+  } catch { return []; }
+}
+export async function deleteCachedStory(k) {
+  try {
+    const db = await openStoryDb();
+    await new Promise(res => {
+      const tx = db.transaction(STORY_STORE, 'readwrite');
+      tx.objectStore(STORY_STORE).delete(k);
+      tx.oncomplete = tx.onerror = () => res();
+    });
+    return true;
+  } catch { return false; }
+}
+
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const SAMPLE = `La Segona Guerra Púnica
 
@@ -50,6 +125,8 @@ export class Editor {
       cur = e.block;
     }
     story.doc = doc;
+    // paràgrafs no narratius (subtítols, peus d'imatge, crèdits, notes) que l'anàlisi ha marcat: la veu no els llegeix
+    for (const n of story.silent || []) { const bl = doc.blocks[n]; if (bl && bl.k !== 'h' && bl.text.length < 400) bl.skip = true; }
     return story;
   }
 
@@ -131,6 +208,42 @@ export class Editor {
         } else { t = await readTextFile(f); this.doc = null; }
         if (!t) throw new Error('El document no té text.');
         ta.value = t; localStorage.setItem('ed-text', t);
+        this.lastFileName = f.name || '';
+        const firstLine = (t.split(/\r?\n/).find(l => l.trim().length > 2) || '').trim();
+        // 1) Comprova memòria cau local (per contingut o nom de fitxer)
+        const curLang = pane.querySelector('#ed-lang')?.value || 'ca';
+        const curDocMode = !!pane.querySelector('#ed-doc')?.checked;
+        const autoKey = await storyCacheKey(t, curLang, curDocMode);
+        const fileKey = f.name ? 'file:' + f.name.toLowerCase().trim() : null;
+        let autoCached = await getCachedStory(autoKey) || (fileKey ? await getCachedStory(fileKey) : null);
+
+        // 2) Si no era a la cau local, comprova si ja existeix processat al teu Google Drive!
+        if (!autoCached && window.cartografCloud?.findSavedStory) {
+          st.textContent = 'Comprovant si ja tens aquest documental desat a Google Drive…';
+          autoCached = await window.cartografCloud.findSavedStory(f.name, firstLine, msg => { st.textContent = msg; });
+          if (autoCached?.events?.length) {
+            await putCachedStory(autoKey, autoCached);
+            if (fileKey) await putCachedStory(fileKey, autoCached);
+          }
+        }
+
+        if (autoCached?.events?.length) {
+          if (this.doc?.images?.length && autoCached.doc?.images?.length) {
+            autoCached.doc.images.forEach((im, idx) => {
+              if (this.doc.images[idx]?.src) im.src = this.doc.images[idx].src;
+            });
+          }
+          this.loadStoryFn(autoCached);
+          saveLocal(this.story);
+          this.root.hidden = true;
+          const tEl = document.getElementById('toast');
+          if (tEl) { tEl.textContent = '✓ Documental ja processat recuperat (imatges, retrats i àudio) — reproduint!'; tEl.hidden = false; setTimeout(() => { tEl.hidden = true; }, 5500); }
+          setTimeout(() => {
+            const ctl = window.app?.director?.active ? window.app.director : this.player;
+            if (ctl && !ctl.playing) ctl.play();
+          }, 450);
+          return;
+        }
         const words = t.split(/\s+/).length;
         const mins = Math.round(words / 150);
         st.innerHTML = `✓ He llegit «${esc(f.name)}»: ${words.toLocaleString('ca')} paraules` + (this.doc ? ` (sense peus de figura ni sumari), ${this.doc.images.length} imatges. Lectura completa: uns ${mins} minuts.` : '.') +
@@ -162,7 +275,12 @@ export class Editor {
   methodUI(pane) {
     const m = pane.querySelector('input[name=m]:checked').value;
     const box = pane.querySelector('#ed-method-ui');
-    const status = t => { pane.querySelector('#ed-status').innerHTML = t; };
+    const status = t => {
+      const el = pane.querySelector('#ed-status');
+      if (!el) return;
+      el.innerHTML = t;
+      try { el.scrollIntoView({ behavior: 'smooth', block: 'end' }); } catch { /* res */ }
+    };
     const text = () => pane.querySelector('#ed-text').value.trim();
     const lang = () => pane.querySelector('#ed-lang').value;
     const docMode = () => pane.querySelector('#ed-doc').checked;
@@ -206,10 +324,10 @@ export class Editor {
           ${hasKey ? '' : `<small class="note" style="margin:2px 0 0">Si ja l'havies desada, inicia sessió a <b>☁ Drive</b> i es carregarà sola.</small>`}</div>
         <p class="note" style="margin:4px 0">Aconsegueix-la gratis a <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (projecte sense facturació = no es cobra mai).
           La clau es guarda en aquest navegador i, si has iniciat sessió a <b>☁ Drive</b>, també al teu Google Drive: a qualsevol altre ordinador es carregarà sola quan hi iniciïs sessió. Al nivell gratuït Google pot utilitzar el text enviat per millorar els seus models.</p>
-        <div class="row"><label class="row" style="font-size:12px">Model <select id="ed-gmodel"><option>${esc(model0)}</option></select></label>
+        <div class="row"><label class="row" style="font-size:12px">Model <select id="ed-gmodel" style="background:#142338;color:#e9dfc6;border:1px solid rgba(233,223,198,.35);border-radius:6px;padding:3px 6px"><option>${esc(model0)}</option></select></label>
           <button class="btn small" id="ed-glist">Carrega models</button>
           <label class="row" style="font-size:12px;margin-left:auto" title="Gemini busca a Google les dates i dades que el text no diu"><input type="checkbox" id="ed-gsearch" ${(localStorage.getItem('gemini-search') ?? (docMode() ? '1' : '0')) === '1' ? 'checked' : ''}> Cerca a Google</label></div>
-        <div class="row" style="margin-top:8px"><button class="btn small" id="ed-gstop" hidden>Atura</button><button class="btn primary" id="ed-ggo" style="margin-left:auto">Analitza amb Gemini</button></div>`;
+        <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap"><button class="btn small" id="ed-gstop" hidden>Atura</button><button class="btn small" id="ed-gload" title="Recupera el vídeo ja processat (memòria local o Google Drive) i el reprodueix sense tornar a analitzar">▶ Carrega vídeo ja fet</button><button class="btn primary" id="ed-ggo" style="margin-left:auto">Analitza amb Gemini</button></div>`;
       const keyIn = box.querySelector('#ed-gkey'), sel = box.querySelector('#ed-gmodel');
       let maxOut = 65536, ctrl = null;
       // la clau no es mostra mai: el camp només serveix per escriure'n una de nova
@@ -236,16 +354,91 @@ export class Editor {
       if (getKey() && !localStorage.getItem('gemini-model')) loadModels();
       const stopBtn = box.querySelector('#ed-gstop');
       stopBtn.onclick = () => ctrl?.abort();
+      const openAndPlay = (storyObj, label = 'Documental recuperat') => {
+        if (this.doc?.images?.length && storyObj.doc?.images?.length) {
+          storyObj.doc.images.forEach((im, idx) => {
+            if (this.doc.images[idx]?.src) im.src = this.doc.images[idx].src;
+          });
+        }
+        this.loadStoryFn(storyObj);
+        saveLocal(this.story);
+        this.root.hidden = true;
+        const tEl = document.getElementById('toast');
+        if (tEl) { tEl.textContent = `✓ ${label} (${this.story.events.length} esdeveniments) — reproduint!`; tEl.hidden = false; setTimeout(() => { tEl.hidden = true; }, 5500); }
+        setTimeout(() => {
+          const ctl = window.app?.director?.active ? window.app.director : this.player;
+          if (ctl && !ctl.playing) ctl.play();
+        }, 450);
+      };
+      box.querySelector('#ed-gload').onclick = async () => {
+        status('Buscant el vídeo ja processat (memòria local i Google Drive)…');
+        const t = text();
+        const firstLine = (t.split(/\r?\n/).find(l => l.trim().length > 2) || '').trim();
+        let found = null;
+        if (t) {
+          const k = await storyCacheKey(t, lang(), docMode());
+          found = await getCachedStory(k);
+        }
+        if (!found && this.lastFileName) {
+          found = await getCachedStory('file:' + this.lastFileName.toLowerCase().trim());
+        }
+        if (!found && window.cartografCloud?.findSavedStory) {
+          found = await window.cartografCloud.findSavedStory(this.lastFileName || '', firstLine, msg => status(esc(msg)));
+        }
+        if (found?.events?.length) {
+          openAndPlay(found, 'Vídeo ja processat carregat');
+          return;
+        }
+        // Si no hi ha coincidència exacta, mostra tots els vídeos ja processats locals (o obre el panell de Drive)
+        const locals = await listCachedStories();
+        if (locals.length) {
+          status('Tria un vídeo ja processat de la memòria local:<div id="ed-cached-list" style="display:flex;flex-direction:column;gap:5px;margin-top:6px">' +
+            locals.map((x, i) => `<button class="btn small" data-ci="${i}" style="text-align:left">▶ ${esc(x.story.title || 'Història sense títol')} (${x.story.events.length} esdev.)</button>`).join('') +
+            '</div>');
+          pane.querySelectorAll('#ed-cached-list [data-ci]').forEach(b => {
+            b.onclick = () => openAndPlay(locals[+b.dataset.ci].story, 'Vídeo carregat de memòria local');
+          });
+        } else if (window.cartografCloud?.openPanel) {
+          status('No s\'ha trobat cap vídeo desat en local. Obrint <b>☁ Drive</b> perquè triïs el teu documental desat…');
+          window.cartografCloud.openPanel();
+        } else {
+          status('Encara no hi ha cap vídeo processat desat. Prem «Analitza amb Gemini» el primer cop.');
+        }
+      };
       box.querySelector('#ed-ggo').onclick = async () => {
         if (!text()) return status('Primer enganxa un text.');
         const key = curKey(); if (!key) return status('Primer enganxa la clau de Gemini.');
         if (keyIn.value.trim()) { setKey(key); keyIn.value = ''; }
         const model = sel.value, search = box.querySelector('#ed-gsearch').checked;
         setModel(model);
+        const doc = docMode() ? this.docFor(text()) : null;
+
+        // 0) Si aquest mateix document ja s'havia analitzat i enriquit (imatges + personatges), es recupera a l'instant i es reprodueix!
+        const fullKey = await storyCacheKey(text(), lang(), docMode());
+        const cachedFull = await getCachedStory(fullKey);
+        if (cachedFull?.events?.length) {
+          // Si el Word té làmines locals (blob:), actualitza les adreces amb les del fitxer acabat de carregar
+          if (doc?.images?.length && cachedFull.doc?.images?.length) {
+            cachedFull.doc.images.forEach((im, idx) => {
+              if (doc.images[idx]?.src) im.src = doc.images[idx].src;
+            });
+          }
+          this.loadStoryFn(cachedFull);
+          saveLocal(this.story);
+          status(`✓ Història recuperada a l'instant amb totes les imatges i personatges (${this.story.events.length} esdeveniments). Reproduint…`);
+          this.root.hidden = true;
+          const tEl = document.getElementById('toast');
+          if (tEl) { tEl.textContent = '✓ Documental complet recuperat (text, imatges i personatges) — reproduint!'; tEl.hidden = false; setTimeout(() => { tEl.hidden = true; }, 5000); }
+          setTimeout(() => {
+            const ctl = window.app?.director?.active ? window.app.director : this.player;
+            if (ctl && !ctl.playing) ctl.play();
+          }, 400);
+          return;
+        }
+
         ctrl = new AbortController(); stopBtn.hidden = false;
         const t0 = Date.now();
         // textos llargs: per parts, perquè cada resposta hi càpiga i no se superi el límit per minut
-        const doc = docMode() ? this.docFor(text()) : null;
         const parts = planParts(text(), doc?.blocks);
         const target = eventsTarget(wordCount(text()));
         const stories = [];
@@ -267,13 +460,22 @@ export class Editor {
             usedModel = r.model || usedModel; noSearch ||= r.noSearch; truncated ||= r.truncated;
             let st;
             try { st = parseStoryJSON(r.text); }
-            catch (e) { if (!r.truncated) throw e; st = parseStoryJSON(repairTruncated(r.text)); }
+            catch (e) {
+              // Intenta rescatar fins a l'últim esdeveniment complet encara que no s'hagi marcat com a truncat
+              try { st = parseStoryJSON(repairTruncated(r.text)); }
+              catch { throw e; }
+            }
             stories.push(st);
           }
           const story = mergeStories(stories);
           story.generatedBy = 'gemini:' + usedModel;
-          this.loadStoryFn(await finish(story));
+          const finishedStory = await finish(story);
+          await putCachedStory(fullKey, finishedStory);
+          if (this.lastFileName) await putCachedStory('file:' + this.lastFileName.toLowerCase().trim(), finishedStory);
+          this.loadStoryFn(finishedStory);
           saveLocal(this.story);
+          // Si Google Drive està connectat, desa automàticament la història completa a Drive
+          window.cartografCloud?.autoSave?.(this.story);
           const few = this.story.events.length < target ? ` ⚠ Gemini n'ha trobat menys dels ${target} que tocarien (5 per minut).` : '';
           status(`✓ ${this.story.events.length} esdeveniments i ${this.story.realms.length} regnes.` + few + (usedModel !== model ? ` (${esc(model)} ja havia gastat el límit gratuït d'avui: he fet servir ${esc(usedModel)}.)` : '') + (noSearch ? ' (La «Cerca a Google» no tenia quota gratuïta disponible: he analitzat el text sense cercar a internet.)' : '') + (truncated ? ' ⚠ La resposta s\'ha tallat pel límit de llargada: falten els últims esdeveniments (prova amb un tros del text cada vegada).' : '') +
             `<br><button class="btn small" id="ed-review">Revisa els esdeveniments →</button>`);

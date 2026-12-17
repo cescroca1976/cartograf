@@ -74,6 +74,12 @@ export class Overlay {
     if (people) (this.people || []).forEach(c => { c.fadeOut ||= now; c.el.classList.add('out'); });
   }
 
+  /** Treu del mapa els personatges que no són a la llista (canvi de paràgraf: només els de la seva fitxa). */
+  keepPeople(ids) {
+    const now = performance.now();
+    (this.people || []).forEach(c => { if (!c.fadeOut && !ids.has(c.id)) { c.fadeOut = now; c.el.classList.add('out'); } });
+  }
+
   /** Figureta animada que representa l'escena, amb el rètol de l'any a sota (estil ChronoMap). */
   addScene({ coord, sprite, year, delay = 0 }) {
     if (!coord) return;
