@@ -1023,7 +1023,7 @@ function wireEdits() {
     const el = $('#ip-ctx-preview');
     if (el) el.textContent = q ? buildContextualQuery(q, player?.story, useCtx()) : '—';
   };
-  // mode 'wiki': 50 propostes de Wikimedia; 'web': cerca general; 'google': API oficial Google Imatges
+  // mode 'wiki': 100 propostes de Wikimedia; 'web': cerca general; 'google': API oficial Google Imatges
   const runSearch = async (mode = 'wiki', { fs = false } = {}) => {
     const id = ++searchId, q = $('#ip-q').value.trim();
     refreshCtxPreview();
@@ -1044,8 +1044,8 @@ function wireEdits() {
       found = mode === 'google'
         ? await searchGoogleImages(q, 20, onPart, player.story, useCtx())
         : mode === 'web'
-          ? await searchWeb(q, 50, onPart, player.story, useCtx())
-          : await searchOptions(target, player.story, q, 50, onPart);
+          ? await searchWeb(q, 100, onPart, player.story, useCtx())
+          : await searchOptions(target, player.story, q, 100, onPart);
     } catch (e) {
       if (id !== searchId) return;
       opts = [cur]; render();

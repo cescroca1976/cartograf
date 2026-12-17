@@ -20,11 +20,13 @@ async function qidOf(p) {
   return null;
 }
 
-async function commons(search, limit = 30) {
-  const u = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrlimit=${limit}` +
+// Una pàgina de resultats de Commons (màx. 50: límit de l'API quan es demanen miniatures).
+async function commonsPage(search, limit, offset = 0) {
+  const u = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrlimit=${Math.min(50, limit)}` +
+    (offset ? `&gsroffset=${offset}` : '') +
     `&gsrsearch=${encodeURIComponent(search + ' filetype:bitmap')}&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiextmetadatafilter=ObjectName|Artist|LicenseShortName|ImageDescription|Categories&iiurlwidth=${THUMB}`;
   const j = await get(u);
-  return Object.values(j?.query?.pages || {}).sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map(p => {
+  const items = Object.values(j?.query?.pages || {}).sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map(p => {
     const ii = p.imageinfo?.[0];
     if (!ii || !/jpeg|png|webp/.test(ii.mime || '') || BAD.test(p.title) || (ii.width || 0) < 400) return null;
     const md = ii.extmetadata || {};
@@ -36,6 +38,23 @@ async function commons(search, limit = 30) {
       desc: strip(md.ImageDescription?.value).slice(0, 300) + ' ' + strip(md.Categories?.value),
     };
   }).filter(Boolean);
+  // l'API diu on continua la cerca (gsroffset); si no ho diu, no n'hi ha més
+  return { items, next: j?.continue?.gsroffset ?? null };
+}
+
+/** Fins a `limit` resultats de Commons, demanant pàgines de 50 seguides (gsroffset) mentre n'hi hagi.
+ *  `onPage(llista)` rep cada pàgina tan bon punt arriba, per anar-les mostrant; si torna false, s'atura. */
+async function commons(search, limit = 50, onPage) {
+  const out = [];
+  let offset = 0;
+  while (out.length < limit) {
+    const { items, next } = await commonsPage(search, limit - out.length > 25 ? 50 : limit - out.length, offset);
+    out.push(...items);
+    if (items.length && (await onPage?.(items)) === false) break;   // qui crida ja en té prou
+    if (next == null || next <= offset) break;
+    offset = next;
+  }
+  return out.slice(0, limit);
 }
 
 /** Text de cerca per a l'element del visor: extret directament del TEXT del document/escena (mai del títol d'una imatge errònia). */
@@ -78,9 +97,9 @@ function hasKey(keys, text) {
   return keys.length <= 2 ? hit >= 1 : hit / keys.length >= 0.5;
 }
 
-/** Fins a n opcions [{file, src, full, title, credit}] de Wikimedia, sense repetir, sense imatges modernes
- *  i totes amb la paraula clau de la imatge actual. */
-export async function searchOptions(it, story, q, n = 50, onPartial) {
+/** Com a mínim n opcions [{file, src, full, title, credit}] de Wikimedia (si n'hi ha), sense repetir,
+ *  sense imatges modernes i totes amb la paraula clau de la imatge actual. Pagina Commons de 50 en 50. */
+export async function searchOptions(it, story, q, n = 100, onPartial) {
   const keys = keyTokens(q);
   const seen = new Set([it?.file, decodeURIComponent(String(it?.full || '').split('/').pop() || '')].filter(Boolean).map(s => s.replace(/_/g, ' ')));
   const out = [];
@@ -91,22 +110,24 @@ export async function searchOptions(it, story, q, n = 50, onPartial) {
     fresh.forEach((c, i) => { if (!infos[i].modern && out.length < n) { c.art = infos[i].art; out.push(c); } });
     onPartial?.(out.slice());
   };
-  const tries = [];
+  // fins a 4 pàgines (200 fitxers) per cerca: el filtre de modernitat i de paraula clau en descarta força
+  const RAW = Math.max(200, n * 2);
   if (it?.kind === 'person') {
     const p = story?.people?.find(x => x.id === it.ref?.id) || { name: q };
     const qid = await qidOf(p);
-    if (qid) { await add(await commons(`haswbstatement:P180=${qid}`, 50), false); }   // fitxers que el representen (Wikidata «representa»)
+    if (qid) await commons(`haswbstatement:P180=${qid}`, RAW, async l => { await add(l, false); return out.length < n; });   // fitxers que el representen (Wikidata «representa»)
   }
-  for (const s of [`${q} ${ARTSY}`, q, keys.join(' ') + ' ' + ARTSY, keys.join(' ')]) {
+  const tries = [`${q} ${ARTSY}`, q, keys.join(' ') + ' ' + ARTSY, keys.join(' '), ...keys.map(k => `${k} ${ARTSY}`)];
+  for (const s of [...new Set(tries.map(t => t.trim()).filter(Boolean))]) {
     if (out.length >= n) break;
-    await add(await commons(s, 50));
+    await commons(s, RAW, async l => { await add(l); return out.length < n; });
   }
   return out;
 }
 
 // ---------- cerca general a internet (gratuïta, sense clau) ----------
 // Openverse (WordPress): 800 milions d'imatges de Flickr, museus (Met, Smithsonian, Rijksmuseum…), Wikimedia…
-async function openverse(q, pages = 3) {
+async function openverse(q, pages = 5) {
   const out = [];
   for (let page = 1; page <= pages; page++) {
     const j = await get(`https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=20&page=${page}&mature=false`);
@@ -123,7 +144,7 @@ async function openverse(q, pages = 3) {
   return out;
 }
 // Art Institute of Chicago: obres d'art amb fitxa completa (títol, autor, data, museu)
-async function artic(q, limit = 25) {
+async function artic(q, limit = 60) {
   const j = await get(`https://api.artic.edu/api/v1/artworks/search?q=${encodeURIComponent(q)}&limit=${limit}&fields=id,title,image_id,artist_display,date_display,medium_display`);
   return (j?.data || []).filter(r => r.image_id).map(r => {
     const iiif = `https://www.artic.edu/iiif/2/${r.image_id}/full/`;
@@ -193,7 +214,7 @@ export async function searchGoogleImages(q, n = 20, onPartial, story = null, use
 }
 
 // Metropolitan Museum of Art (The Met): 400.000+ obres d'art en alta resolució (gratuït, sense clau)
-async function metMuseum(q, limit = 14) {
+async function metMuseum(q, limit = 30) {
   const j = await get(`https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&q=${encodeURIComponent(q)}`);
   const ids = (j?.objectIDs || []).slice(0, limit);
   if (!ids.length) return [];
@@ -309,55 +330,56 @@ export function buildContextualQuery(q, story, useContext = true) {
   return enrichQueryWithContext(q, story, useContext).googleQuery;
 }
 
-/** Cerca general (per veu o escrita) enriquida amb el context de la història:
- *  prioritza Wikidata (P180), Wikimedia Commons (obres històriques), Art Institute of Chicago i Openverse. */
-export async function searchWeb(q, n = 50, onPartial, story = null, useContext = true) {
+/** Cerca general (per veu o escrita) enriquida amb el context de la història: com a mínim n resultats (si n'hi ha).
+ *  Prioritza Wikidata (P180), Wikimedia Commons (obres històriques), The Met, Art Institute of Chicago i Openverse;
+ *  si no n'arriben prou, amplia la cerca a Commons i Openverse sense les paraules de context. */
+export async function searchWeb(q, n = 100, onPartial, story = null, useContext = true) {
   const ctx = enrichQueryWithContext(q, story, useContext);
-  const lists = [[], [], [], [], [], []];
+  const lists = [[], [], [], [], [], [], [], []];
   const merge = () => {
     const out = [], seen = new Set();
-    for (let i = 0; out.length < n && i < 60; i++) {
+    const longest = Math.max(...lists.map(l => l.length));
+    for (let i = 0; out.length < n && i < longest; i++) {
       for (const l of lists) {
         const c = l[i];
-        if (c && !seen.has(c.src)) { seen.add(c.src); out.push(c); }
+        if (c && !seen.has(c.src) && !seen.has(c.file)) { seen.add(c.src); seen.add(c.file); out.push(c); }
       }
     }
     return out.slice(0, n);
   };
+  const strict = c => hasKey(ctx.strictKeys, c.file + ' ' + c.title + ' ' + (c.desc || ''));
+  const push = (i, l) => { lists[i].push(...l); onPartial?.(merge()); };
+  // Commons: fora fotos modernes (mateix filtre que a «Wikimedia»)
+  const antique = async l => { const infos = await Promise.all(l.map(c => fileInfo(c.file))); return l.filter((c, i) => !infos[i].modern); };
+  const pushC = async (i, l) => push(i, await antique(l));
+  const RAW = Math.max(150, n + 50);
 
   const tasks = [
     // 0: Google Custom Search API (si l'usuari l'ha configurat a ☁ Drive → Configuració)
-    hasGoogleCse() ? googleImages(ctx.webQuery, 1).then(l => { lists[0] = l; onPartial?.(merge()); }) : Promise.resolve(),
+    hasGoogleCse() ? googleImages(ctx.webQuery, 1).then(l => push(0, l)) : Promise.resolve(),
     // 1: Wikidata «representa» (P180) — precisió màxima per a personatges històrics com Àtila
     (async () => {
       const qid = await qidOf(ctx.person || { name: q, wiki: ctx.person?.wiki });
-      if (qid) {
-        lists[1] = await commons(`haswbstatement:P180=${qid}`, 40);
-        onPartial?.(merge());
-      }
+      if (qid) await commons(`haswbstatement:P180=${qid}`, RAW, l => pushC(1, l));
     })(),
     // 2: Wikimedia Commons amb filtre artístic/històric + context
-    commons(ctx.artQuery, 40).then(l => {
-      lists[2] = l.filter(c => hasKey(ctx.strictKeys, c.file + ' ' + c.title + ' ' + (c.desc || '')));
-      onPartial?.(merge());
-    }),
+    commons(ctx.artQuery, RAW, l => pushC(2, l.filter(strict))),
     // 3: Metropolitan Museum of Art (The Met)
-    metMuseum(ctx.person?.wiki || q, 14).then(l => {
-      lists[3] = l;
-      onPartial?.(merge());
-    }),
+    metMuseum(ctx.person?.wiki || q, 30).then(l => push(3, l)),
     // 4: Art Institute of Chicago (obres d'art reals)
-    artic(ctx.person?.wiki || q, 25).then(l => {
-      lists[4] = l;
-      onPartial?.(merge());
-    }),
-    // 5: Openverse (Flickr, Smithsonian, Rijksmuseum, Europeana…) amb context històric
-    openverse(ctx.webQuery, 2).then(l => {
-      lists[5] = l.filter(c => hasKey(ctx.strictKeys, c.title + ' ' + (c.credit || '')));
-      onPartial?.(merge());
-    }),
+    artic(ctx.person?.wiki || q, 60).then(l => push(4, l)),
+    // 5: Openverse (Flickr, Smithsonian, Rijksmuseum, Europeana…) amb context històric, 5 pàgines de 20
+    openverse(ctx.webQuery, 5).then(l => push(5, l.filter(c => hasKey(ctx.strictKeys, c.title + ' ' + (c.credit || ''))))),
   ];
-
   await Promise.all(tasks.map(p => p.catch(() => {})));
+
+  // 6-7: si encara no n'hi ha prou, la mateixa cerca sense el context afegit (sempre amb el filtre de paraula clau)
+  if (merge().length < n) {
+    const plain = String(q || '').trim();
+    await Promise.all([
+      commons(`${plain} ${ARTSY}`, RAW, l => pushC(6, l.filter(strict))).then(() => merge().length < n ? commons(plain, RAW, l => pushC(6, l.filter(strict))) : null),
+      plain !== ctx.webQuery ? openverse(plain, 5).then(l => push(7, l.filter(c => hasKey(ctx.strictKeys, c.title + ' ' + (c.credit || ''))))) : null,
+    ].map(p => Promise.resolve(p).catch(() => {})));
+  }
   return merge();
 }
