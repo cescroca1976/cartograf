@@ -981,7 +981,7 @@ function wireEdits() {
   };
   const fsInfo = () => { const o = opts[sel]; $('#ip-fsinfo').textContent = o ? `${o.isCurrent ? 'Actual' : sel} / ${opts.length - 1}  ·  ${o.title || ''}` : ''; };
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && isFs()) { pick.classList.remove('fs'); setTimeout(() => { zoomFit(); zoomOff(); }, 150); } else setTimeout(zoomFit, 150); });
-  const closePick = (resume = true) => { if (isFs()) exitFs(); pick.hidden = true; searchId++; if (resume && wasPlaying) director.play(); };
+  const closePick = (resume = true) => { if (isFs()) exitFs(); pick.hidden = true; searchId++; clipWatch = false; if (resume && wasPlaying) director.play(); };
 
   // desa la imatge nova a la història (i al visor), sigui d'internet o de l'ordinador
   const applyImage = data => {
@@ -1023,7 +1023,7 @@ function wireEdits() {
     const el = $('#ip-ctx-preview');
     if (el) el.textContent = q ? buildContextualQuery(q, player?.story, useCtx()) : '—';
   };
-  // mode 'wiki': 50 propostes de Wikimedia; 'web': cerca general; 'google': API oficial Google Imatges
+  // mode 'wiki': 100 propostes de Wikimedia; 'web': cerca general; 'google': API oficial Google Imatges
   const runSearch = async (mode = 'wiki', { fs = false } = {}) => {
     const id = ++searchId, q = $('#ip-q').value.trim();
     refreshCtxPreview();
@@ -1044,8 +1044,8 @@ function wireEdits() {
       found = mode === 'google'
         ? await searchGoogleImages(q, 20, onPart, player.story, useCtx())
         : mode === 'web'
-          ? await searchWeb(q, 50, onPart, player.story, useCtx())
-          : await searchOptions(target, player.story, q, 50, onPart);
+          ? await searchWeb(q, 100, onPart, player.story, useCtx())
+          : await searchOptions(target, player.story, q, 100, onPart);
     } catch (e) {
       if (id !== searchId) return;
       opts = [cur]; render();
@@ -1064,7 +1064,7 @@ function wireEdits() {
   const useSel = () => {
     const o = opts[sel];
     if (!o || o.isCurrent) { closePick(); return; }
-    applyImage({ src: o.full && !/^(ov|gse):/.test(o.file || '') ? o.src : o.src, full: o.full, file: /^(ov|aic|met|gse):/.test(o.file || '') ? null : o.file, meta: o.meta || null, title: o.title, credit: o.credit });
+    applyImage({ src: o.full && !/^(ov|gse):/.test(o.file || '') ? o.src : o.src, full: o.full, file: /^(ov|aic|met|gse|cma|wc):/.test(o.file || '') ? null : o.file, meta: o.meta || null, title: o.title, credit: o.credit });
     closePick();
     toast('✓ Imatge canviada i desada. Es farà servir quan premis «Genera vídeo».');
   };
@@ -1157,7 +1157,7 @@ function wireEdits() {
         g.drawImage(ov, 0, 0);
       }
       const url = c.toDataURL('image/jpeg', 0.9);
-      applyImage({ src: url, full: url, meta: o.isCurrent ? (target.meta || null) : (o.meta || null), file: o.isCurrent ? (target.file || null) : (/^(ov|aic):/.test(o.file || '') ? null : o.file), title: o.isCurrent ? (target.title || '') : o.title, credit: (o.credit ? o.credit + ' · ' : '') + (ink.length ? 'detall anotat' : 'detall') });
+      applyImage({ src: url, full: url, meta: o.isCurrent ? (target.meta || null) : (o.meta || null), file: o.isCurrent ? (target.file || null) : (/^(ov|aic|met|gse|cma|wc):/.test(o.file || '') ? null : o.file), title: o.isCurrent ? (target.title || '') : o.title, credit: (o.credit ? o.credit + ' · ' : '') + (ink.length ? 'detall anotat' : 'detall') });
       closePick();
       toast('✓ Imatge editada i desada. Es farà servir quan premis «Genera vídeo».');
     } catch (err) { toast('No he pogut retallar aquesta imatge (' + err.message + '). Prova amb una altra opció.'); }
@@ -1185,10 +1185,70 @@ function wireEdits() {
     }
     runSearch('google');
   };
-  $('#ip-google').onclick = () => {
+  // Google ↗: s'obre en una pestanya nova. Allà, clic dret → «Copia la imatge»; en tornar a aquesta pestanya,
+  // la imatge copiada passa a ser la d'aquesta làmina (Chrome/Edge demanen permís per llegir el porta-retalls
+  // el primer cop; si no es dona, també funciona amb Ctrl+V).
+  let clipWatch = false, clipSeen = null, clipBusy = false;
+  const clipImage = async () => {
+    const items = await navigator.clipboard.read();
+    for (const it of items) {
+      const t = it.types.find(x => x.startsWith('image/'));
+      if (t) { const b = await it.getType(t); return { blob: b, sig: t + ':' + b.size }; }
+    }
+    return null;
+  };
+  // una imatge que ve del porta-retalls (Blob) o d'una adreça copiada («Copia l'adreça de la imatge»)
+  const useClipBlob = (blob, from = 'Google Imatges') => {
+    const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+    clipWatch = false;
+    useImageFile(new File([blob], `imatge-${from === 'Google Imatges' ? 'google' : 'enganxada'}.${ext}`, { type: blob.type }));
+  };
+  const checkClipboard = async () => {
+    if (!clipWatch || pick.hidden || clipBusy || !navigator.clipboard?.read) return;
+    clipBusy = true;
+    try {
+      const got = await clipImage();
+      if (got && got.sig !== clipSeen) { clipSeen = got.sig; useClipBlob(got.blob); }
+      else if (!got) toast('Per triar una imatge de Google: clic dret sobre la imatge → «Copia la imatge» i torna a aquesta pestanya (o prem Ctrl+V).', 7000);
+    } catch (err) {
+      if (err?.name === 'NotAllowedError') toast('No puc llegir el porta-retalls: dona-hi permís, o prem Ctrl+V aquí per enganxar la imatge copiada.', 8000);
+    } finally { clipBusy = false; }
+  };
+  $('#ip-google').onclick = async () => {
     const q = buildContextualQuery($('#ip-q').value.trim(), player.story, useCtx());
+    // el que ja hi havia copiat abans no compta: només una imatge copiada ara a Google
+    // (es mira abans d'obrir la pestanya, mentre aquesta encara té el focus; com a molt 0,5 s)
+    clipSeen = null;
+    if (navigator.clipboard?.read) {
+      const g = await Promise.race([clipImage().catch(() => null), new Promise(r => setTimeout(() => r(undefined), 500))]);
+      clipSeen = g?.sig ?? null;
+    }
+    clipWatch = true;
     open('https://www.google.com/search?tbm=isch&q=' + encodeURIComponent(q), '_blank');
   };
+  addEventListener('focus', () => setTimeout(checkClipboard, 150));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(checkClipboard, 300); });
+  // Ctrl+V amb el selector obert: la imatge enganxada (o l'adreça d'una imatge) passa a ser la d'aquesta làmina
+  document.addEventListener('paste', async e => {
+    if (pick.hidden || e.target.closest?.('input, textarea')) return;
+    const f = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'))?.getAsFile();
+    if (f) { e.preventDefault(); useClipBlob(f, 'enganxada'); return; }
+    const url = (e.clipboardData?.getData('text/plain') || '').trim();
+    if (/^https?:\/\/\S+$/i.test(url)) {
+      e.preventDefault();
+      try {
+        const r = await fetch(url); const b = await r.blob();
+        if (!r.ok || !b.type.startsWith('image/')) throw new Error();
+        useClipBlob(b, 'enganxada');
+      } catch {
+        // el lloc no deixa descarregar-la (CORS): s'enllaça directament
+        clipWatch = false;
+        applyImage({ src: url, full: url, credit: 'Imatge d\'internet · ' + new URL(url).hostname });
+        closePick();
+        toast('✓ Imatge canviada i desada.');
+      }
+    }
+  });
   $('#ip-q').oninput = refreshCtxPreview;
   if ($('#ip-ctx-on')) $('#ip-ctx-on').onchange = refreshCtxPreview;
   if ($('#ip-ctx-edit')) $('#ip-ctx-edit').onclick = () => {
@@ -1244,7 +1304,7 @@ function wireEdits() {
       const url = await readImageFile(f);
       const slot = applyImage({ src: url, full: url, credit: 'Imatge pròpia · ' + f.name });
       // el peu es busca a internet quan es premi «Genera vídeo»: ara només es guarda el que caldrà
-      if (slot) slot.pendingId = { sha1: await sha1Of(f).catch(() => ''), name: f.name, dataUrl: await readImageFile(f, 900).catch(() => ''), context: director.sent[director.bi]?.[director.si] || '', kind: target.kind };
+      if (slot) slot.pendingId = { sha1: await sha1Of(f).catch(() => ''), name: f.name, dataUrl: await readImageFile(f, 900).catch(() => ''), context: director.sent?.[director.bi]?.[director.si] || '', kind: target.kind };
       persistEdits();
       closePick();
       toast('✓ Imatge canviada i desada. El peu s\'escriurà sol quan premis «Genera vídeo».', 7000);
